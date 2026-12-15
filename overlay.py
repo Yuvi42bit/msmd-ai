@@ -4,7 +4,9 @@ you're dictating, typing or have it paused.
 
 You see it, the AI doesn't: the window is excluded from screen capture
 (Windows 10 version 2004 or later), so it never shows up in the bot's
-screenshots. Clicks go straight through it, so it never blocks the bot or you.
+screenshots. Drag it to move it, drag the corner grip to resize it, and
+double-click it to put it back. While the bot is working, clicks go straight
+through it, so it never blocks the bot's clicks.
 """
 
 import ctypes
@@ -19,6 +21,7 @@ TOP_MARGIN = 10
 OPACITY = 0.93
 MAX_REASONING_CHARS = 260   # show the tail of long text so it stays small
 MAX_REPLY_CHARS = 700
+MIN_WIDTH, MIN_HEIGHT = 260, 40   # smallest size you can drag it to (at 100% scaling)
 COLLAPSE_AFTER = 45         # seconds idle before the reply is tucked away
 
 BG = "#1f1f1f"
@@ -57,6 +60,10 @@ def describe_tool(name, args):
             return f'typing "{text[:40]}{"..." if len(text) > 40 else ""}"'
         if name == "keypress":
             return "pressing " + "+".join(args.get("keys", []))
+        if name in ("hold", "release"):
+            what = args.get("key") or (f"{args.get('button')} mouse button"
+                                       if args.get("button") else "everything")
+            return f"{'holding' if name == 'hold' else 'releasing'} {what}"
         if name == "scroll":
             return f"scrolling at ({args.get('x')}, {args.get('y')})"
         if name == "wait":
@@ -81,6 +88,7 @@ class OverlayState:
         self.reply = ""
         self.tool = ""
         self.voice = ""            # "", "listening" or "transcribing"
+        self.voice_text = ""       # what's been heard so far while dictating
         self.thinking_since = 0.0
         self.last_change = time.time()
 
@@ -105,6 +113,10 @@ class OverlayState:
             self.state = data.get("state", self.state)
         elif kind == "voice":
             self.voice = data.get("state", "")
+            if self.voice != "transcribing":
+                self.voice_text = ""   # a new dictation, or the last one is finished
+        elif kind == "voice_text":
+            self.voice_text = data.get("text", "")
 
     def view(self, paused=False, typing=False, now=None):
         """Returns (color_key, status_text, reasoning_text, reply_text)."""
@@ -130,7 +142,10 @@ class OverlayState:
             key, status = "idle", "Ready - hold Shift to talk, or type in the terminal"
 
         reasoning = ""
-        if self.state == "thinking" and self.reasoning:
+        if self.voice and self.voice_text:
+            # Shown in the thinking line, which is otherwise empty while you talk.
+            reasoning = tail(self.voice_text, MAX_REPLY_CHARS)
+        elif self.state == "thinking" and self.reasoning:
             reasoning = tail(self.reasoning.replace("**", ""), MAX_REASONING_CHARS)
         reply = tail(self.reply, MAX_REPLY_CHARS) if self.reply else ""
         if self.state == "idle" and now - self.last_change > COLLAPSE_AFTER:
@@ -150,6 +165,9 @@ class Overlay:
     # --- called from other threads ---
     def set_voice(self, state):
         self.events.put(("voice", {"state": state}))
+
+    def set_voice_text(self, text):
+        self.events.put(("voice_text", {"text": text}))
 
     def start(self):
         threading.Thread(target=self._run, daemon=True).start()
@@ -192,17 +210,74 @@ class Overlay:
         reply = tk.Label(frame, text="", bg=BG, fg=FG, font=("Segoe UI", 10), justify="left",
                          anchor="w", wraplength=wrap)
 
+        grip = tk.Label(root, text="\u25e2", bg=BG, fg=DIM, font=("Segoe UI", 8),
+                        cursor="size_nw_se")
+        grip.place(relx=1.0, rely=1.0, anchor="se")
+
         root.update_idletasks()
-        self._style_window(root, user32)
+        hwnd = self._style_window(root, user32)
         root.attributes("-alpha", OPACITY)
+        root.configure(cursor="fleur")
 
         shown = {"value": None}
+        # Where you dragged it and the size you gave it (None: the defaults:
+        # centered at the top, as tall as its text).
+        user = {"pos": None, "size": None, "drag": None, "through": None}
 
         def place():
+            w = user["size"][0] if user["size"] else width
+            for label in (thinking, reply):
+                label.configure(wraplength=max(50, w - 2 * pad))
             root.update_idletasks()
-            height = frame.winfo_reqheight()
-            x = (root.winfo_screenwidth() - width) // 2
-            root.geometry(f"{width}x{height}+{x}+{TOP_MARGIN}")
+            h = user["size"][1] if user["size"] else frame.winfo_reqheight()
+            x, y = user["pos"] or ((root.winfo_screenwidth() - w) // 2, TOP_MARGIN)
+            root.geometry(f"{w}x{h}+{x}+{y}")
+
+        def start_drag(event, mode):
+            user["drag"] = (mode, event.x_root, event.y_root, root.winfo_x(), root.winfo_y(),
+                            root.winfo_width(), root.winfo_height())
+            return "break"
+
+        def drag(event):
+            if not user["drag"]:
+                return "break"
+            mode, x0, y0, wx, wy, ww, wh = user["drag"]
+            dx, dy = event.x_root - x0, event.y_root - y0
+            if mode == "move":
+                user["pos"] = (wx + dx, wy + dy)
+            else:
+                user["pos"] = (wx, wy)
+                user["size"] = (max(int(MIN_WIDTH * scale), ww + dx),
+                                max(int(MIN_HEIGHT * scale), wh + dy))
+            place()
+            return "break"
+
+        def end_drag(event):
+            user["drag"] = None
+            return "break"
+
+        def reset(event):
+            user.update(pos=None, size=None, drag=None)
+            place()
+            return "break"
+
+        root.bind("<ButtonPress-1>", lambda e: start_drag(e, "move"))
+        root.bind("<B1-Motion>", drag)
+        root.bind("<ButtonRelease-1>", end_drag)
+        root.bind("<Double-Button-1>", reset)
+        grip.bind("<ButtonPress-1>", lambda e: start_drag(e, "resize"))
+        grip.bind("<B1-Motion>", drag)
+        grip.bind("<ButtonRelease-1>", end_drag)
+
+        def update_click_through():
+            # Click-through while the bot is on a task (it can't see the pop-up,
+            # so it must never click on it); movable whenever it's idle or paused.
+            through = self.agent.busy and not self.agent.manual_pause.is_set()
+            if user["drag"]:
+                through = False
+            if through != user["through"]:
+                user["through"] = through
+                self._set_click_through(hwnd, user32, through)
 
         def tick():
             while True:
@@ -229,6 +304,7 @@ class Overlay:
                     elif not text and label.winfo_manager():
                         label.pack_forget()
                 place()
+            update_click_through()
             root.after(50, tick)
 
         place()
@@ -245,9 +321,16 @@ class Overlay:
             hwnd, GWL_EXSTYLE,
             style | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW
             | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
-        )
+        )  # starts click-through; tick() turns that off when the bot is idle
         self.excluded_from_capture = bool(
             user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE))
         pref = ctypes.c_int(DWMWCP_ROUND)  # rounded corners on Windows 11 (ignored on 10)
         ctypes.windll.dwmapi.DwmSetWindowAttribute(
             hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ctypes.byref(pref), ctypes.sizeof(pref))
+        return hwnd
+
+    @staticmethod
+    def _set_click_through(hwnd, user32, through):
+        style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        style = style | WS_EX_TRANSPARENT if through else style & ~WS_EX_TRANSPARENT
+        user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style)

@@ -28,6 +28,7 @@ PREROLL_SECONDS = 0.3    # audio kept from just before Shift went down, so the f
 MIN_HOLD_SECONDS = 0.35  # shorter Shift presses are ignored (normal typing)
 MIN_SPEECH_SECONDS = 0.3
 SILENCE_RMS = 120        # quieter than this (int16 RMS) counts as silence and isn't sent
+PARTIAL_EVERY_SECONDS = 1.0  # while you talk, how often the audio so far is transcribed for the pop-up
 
 
 class Microphone:
@@ -62,6 +63,14 @@ class Microphone:
     def start_clip(self):
         with self._lock:
             self._clip = list(self._preroll)
+
+    def peek(self):
+        """The audio recorded so far in the current clip (recording goes on)."""
+        with self._lock:
+            chunks = list(self._clip or [])
+        if not chunks:
+            return self._np.zeros(0, dtype="int16")
+        return self._np.concatenate(chunks)
 
     def end_clip(self):
         """Stop recording; returns the audio as an int16 numpy array."""
@@ -130,7 +139,11 @@ def dictate(stop, cancel=None, mic=None, on_transcribing=None):
     if on_transcribing:
         on_transcribing()
     text = transcribe(to_wav(samples))
-    # Whisper returns things like " ." for noise.
+    return clean(text)
+
+
+def clean(text):
+    """Whisper returns things like " ." for noise: treat that as nothing."""
     return text if any(ch.isalnum() for ch in text) else ""
 
 
@@ -142,6 +155,7 @@ class ShiftDictation:
     Callbacks (all optional):
       on_press()        Shift went down: a recording might be starting
       on_listening()    held long enough: it's really a dictation
+      on_partial(text)  while Shift is held: what's been said so far (about once a second)
       on_transcribing() Shift released, the audio is being turned into text
       on_text(text)     what was said (only called with non-empty text)
       on_error(error)
@@ -149,12 +163,13 @@ class ShiftDictation:
     """
 
     def __init__(self, on_text, on_press=None, on_listening=None, on_transcribing=None,
-                 on_error=None, on_done=None):
+                 on_error=None, on_done=None, on_partial=None):
         nothing = lambda *a: None
         self.on_text = on_text
         self.on_press = on_press or nothing
         self.on_listening = on_listening or nothing
         self.on_transcribing = on_transcribing or nothing
+        self.on_partial = on_partial
         self.on_error = on_error or nothing
         self.on_done = on_done or nothing
 
@@ -175,6 +190,8 @@ class ShiftDictation:
             stop, cancel = self._stop, self._cancel
         self.on_press()
         threading.Thread(target=self._record, args=(stop, cancel), daemon=True).start()
+        if self.on_partial:
+            threading.Thread(target=self._partials, args=(stop, cancel), daemon=True).start()
         threading.Timer(MIN_HOLD_SECONDS, self._announce, args=(cancel,)).start()
 
     def shift_up(self):
@@ -198,6 +215,23 @@ class ShiftDictation:
         if still_going:
             self.on_listening()
 
+    def _partials(self, stop, cancel):
+        """While Shift is held, transcribe the audio so far now and then, so the
+        pop-up can show the words as they come. One request at a time; errors
+        are left to the final transcription to report."""
+        while not stop.wait(PARTIAL_EVERY_SECONDS):
+            if cancel.is_set():
+                return
+            samples = self.mic.peek()
+            if is_silent(samples):
+                continue
+            try:
+                text = clean(transcribe(to_wav(samples)))
+            except Exception:
+                continue
+            if text and not stop.is_set() and not cancel.is_set():
+                self.on_partial(text)
+
     def _record(self, stop, cancel):
         try:
             text = dictate(stop, cancel, self.mic, on_transcribing=self.on_transcribing)
@@ -218,6 +252,7 @@ if __name__ == "__main__":
     start_hotkeys(dictation=ShiftDictation(
         on_text=lambda t: print("You said:", t),
         on_listening=lambda: print("[listening...]"),
+        on_partial=lambda t: print("  ...", t),
         on_error=lambda e: print("[dictation error]", e),
     ))
     try:

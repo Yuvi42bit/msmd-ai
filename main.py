@@ -185,6 +185,7 @@ def make_dictation(console, overlay=None):
     agent = console.agent
     state = {"listening": False, "heard": False}
     set_voice = overlay.set_voice if overlay else (lambda s: None)
+    set_voice_text = overlay.set_voice_text if overlay else None  # live transcript in the pop-up
 
     def on_listening():
         state.update(listening=True, heard=False)
@@ -209,6 +210,7 @@ def make_dictation(console, overlay=None):
             on_press=lambda: agent.hold("voice"),  # hold still while Shift is down
             on_listening=on_listening,
             on_transcribing=lambda: set_voice("transcribing"),
+            on_partial=set_voice_text,
             on_error=lambda e: console.log(f"[dictation error] {e}"),
             on_done=on_done,
         )
@@ -243,6 +245,7 @@ def main():
         pass
     finally:
         agent.stop()
+        agent.release_held("the bot is closing")  # don't leave a key stuck down
         print("\nBye.")
 
 
