@@ -10,128 +10,78 @@ shown. Computer.run() converts them to real screen pixels.
 
 import time
 
+
+def tool(name, description, **params):
+    """A strict-mode function schema. A parameter is a JSON-schema dict; every
+    parameter is required, so optional ones are nullable ("type": [..., "null"])."""
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description,
+            "strict": True,
+            "parameters": {
+                "type": "object",
+                "properties": params,
+                "required": list(params),
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
+INT = {"type": "integer"}
+
 TOOLS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "click",
-            "description": (
-                "Move the mouse to (x, y) and click. Coordinates are pixels in the "
-                "latest screenshot, origin at the top-left. Aim for the center of the "
-                "target. action='click' for a normal click, 'double_click' to open "
-                "files/icons or select a word, 'drag' to press at (x, y), move to "
-                "(end_x, end_y) and release (sliders, moving windows, selecting text)."
-            ),
-            "strict": True,
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "x": {"type": "integer", "description": "X in screenshot pixels."},
-                    "y": {"type": "integer", "description": "Y in screenshot pixels."},
-                    "button": {"type": "string", "enum": ["left", "right", "middle"]},
-                    "action": {"type": "string", "enum": ["click", "double_click", "drag"]},
-                    "end_x": {
-                        "type": ["integer", "null"],
-                        "description": "Where a drag ends (x). null unless action is 'drag'.",
-                    },
-                    "end_y": {
-                        "type": ["integer", "null"],
-                        "description": "Where a drag ends (y). null unless action is 'drag'.",
-                    },
-                },
-                "required": ["x", "y", "button", "action", "end_x", "end_y"],
-                "additionalProperties": False,
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "type",
-            "description": (
-                "Type a whole string into the focused element in one go, e.g. "
-                "type('python main.py'). Click the text field first if it isn't "
-                "focused. A newline character presses Enter, so 'hello\\n' types and "
-                "submits. Use keypress for shortcuts, not this."
-            ),
-            "strict": True,
-            "parameters": {
-                "type": "object",
-                "properties": {"text": {"type": "string", "description": "The text to type."}},
-                "required": ["text"],
-                "additionalProperties": False,
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "keypress",
-            "description": (
-                "Press a special key or a key combination. Keys are held down in "
-                "order and released in reverse, so ['Control', 'c'] is Ctrl+C. "
-                "Examples: ['Enter'], ['Escape'], ['Control', 'c'], ['Alt', 'Tab'], "
-                "['Win'], ['Win', 'r'], ['Control', 'Shift', 'Escape']. Names: Enter, "
-                "Escape, Tab, Space, Backspace, Delete, Insert, Home, End, PageUp, "
-                "PageDown, Up, Down, Left, Right, Control, Shift, Alt, Win, CapsLock, "
-                "PrintScreen, F1-F12, or any single character."
-            ),
-            "strict": True,
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "keys": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "Keys to press together, modifiers first.",
-                    }
-                },
-                "required": ["keys"],
-                "additionalProperties": False,
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "scroll",
-            "description": (
-                "Scroll with the mouse wheel while the mouse is over (x, y) (screenshot "
-                "pixels). Deltas are wheel notches: positive delta_y scrolls down, "
-                "negative scrolls up; positive delta_x scrolls right, negative left. "
-                "About 5 notches moves a page a good part of a screen."
-            ),
-            "strict": True,
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "x": {"type": "integer"},
-                    "y": {"type": "integer"},
-                    "delta_x": {"type": "integer"},
-                    "delta_y": {"type": "integer"},
-                },
-                "required": ["x", "y", "delta_x", "delta_y"],
-                "additionalProperties": False,
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "wait",
-            "description": (
-                "Do nothing for ms milliseconds, e.g. while a page or app is loading. "
-                "A fresh screenshot follows. At most 10000."
-            ),
-            "strict": True,
-            "parameters": {
-                "type": "object",
-                "properties": {"ms": {"type": "integer", "description": "Milliseconds to wait."}},
-                "required": ["ms"],
-                "additionalProperties": False,
-            },
-        },
-    },
+    tool(
+        "click",
+        "Move the mouse to (x, y) and click. Coordinates are pixels in the latest "
+        "screenshot, origin at the top-left. Aim for the center of the target. "
+        "action='click' for a normal click, 'double_click' to open files/icons or select "
+        "a word, 'drag' to press at (x, y), move to (end_x, end_y) and release (sliders, "
+        "moving windows, selecting text).",
+        x={"type": "integer", "description": "X in screenshot pixels."},
+        y={"type": "integer", "description": "Y in screenshot pixels."},
+        button={"type": "string", "enum": ["left", "right", "middle"]},
+        action={"type": "string", "enum": ["click", "double_click", "drag"]},
+        end_x={"type": ["integer", "null"],
+               "description": "Where a drag ends (x). null unless action is 'drag'."},
+        end_y={"type": ["integer", "null"],
+               "description": "Where a drag ends (y). null unless action is 'drag'."},
+    ),
+    tool(
+        "type",
+        "Type a whole string into the focused element in one go, e.g. "
+        "type('python main.py'). Click the text field first if it isn't focused. A "
+        "newline character presses Enter, so 'hello\\n' types and submits. Use keypress "
+        "for shortcuts, not this.",
+        text={"type": "string", "description": "The text to type."},
+    ),
+    tool(
+        "keypress",
+        "Press a special key or a key combination. Keys are held down in order and "
+        "released in reverse, so ['Control', 'c'] is Ctrl+C. Examples: ['Enter'], "
+        "['Escape'], ['Control', 'c'], ['Alt', 'Tab'], ['Win'], ['Win', 'r'], "
+        "['Control', 'Shift', 'Escape']. Names: Enter, Escape, Tab, Space, Backspace, "
+        "Delete, Insert, Home, End, PageUp, PageDown, Up, Down, Left, Right, Control, "
+        "Shift, Alt, Win, CapsLock, PrintScreen, F1-F12, or any single character.",
+        keys={"type": "array", "items": {"type": "string"},
+              "description": "Keys to press together, modifiers first."},
+    ),
+    tool(
+        "scroll",
+        "Scroll with the mouse wheel while the mouse is over (x, y) (screenshot pixels). "
+        "Deltas are wheel notches: positive delta_y scrolls down, negative scrolls up; "
+        "positive delta_x scrolls right, negative left. About 5 notches moves a page a "
+        "good part of a screen.",
+        x=INT, y=INT, delta_x=INT, delta_y=INT,
+    ),
+    tool(
+        "wait",
+        "Do nothing for ms milliseconds, e.g. while a page or app is loading. A fresh "
+        "screenshot follows. At most 10000.",
+        ms={"type": "integer", "description": "Milliseconds to wait."},
+    ),
 ]
 
 MAX_WAIT_MS = 10_000
@@ -148,8 +98,7 @@ class Computer:
     """Carries out tool calls with the real mouse and keyboard (via pynput)."""
 
     def __init__(self):
-        # Set by the agent: returns True when a long action should stop early.
-        self.should_stop = lambda: False
+        self.should_stop = lambda: False  # the agent replaces this
         # Imported here so the rest of the agent can be loaded (and tested)
         # on machines without a desktop.
         from pynput.keyboard import Controller as KeyboardController, Key
@@ -158,29 +107,20 @@ class Computer:
         self.mouse = MouseController()
         self.keyboard = KeyboardController()
         self.buttons = {"left": Button.left, "right": Button.right, "middle": Button.middle}
+        # The names listed in the keypress description, plus a few common spellings.
         self.keys = {
             "enter": Key.enter, "return": Key.enter,
             "escape": Key.esc, "esc": Key.esc,
-            "tab": Key.tab, "space": Key.space,
-            "backspace": Key.backspace,
-            "delete": Key.delete, "del": Key.delete,
-            "insert": Key.insert, "ins": Key.insert,
+            "tab": Key.tab, "space": Key.space, "backspace": Key.backspace,
+            "delete": Key.delete, "insert": Key.insert,
             "home": Key.home, "end": Key.end,
-            "pageup": Key.page_up, "pgup": Key.page_up,
-            "pagedown": Key.page_down, "pgdn": Key.page_down,
-            "up": Key.up, "arrowup": Key.up,
-            "down": Key.down, "arrowdown": Key.down,
-            "left": Key.left, "arrowleft": Key.left,
-            "right": Key.right, "arrowright": Key.right,
+            "pageup": Key.page_up, "pagedown": Key.page_down,
+            "up": Key.up, "down": Key.down, "left": Key.left, "right": Key.right,
+            "arrowup": Key.up, "arrowdown": Key.down, "arrowleft": Key.left, "arrowright": Key.right,
             "control": Key.ctrl, "ctrl": Key.ctrl,
-            "shift": Key.shift,
-            "alt": Key.alt, "option": Key.alt,
-            # There's no Command key on Windows; treat Mac names as the Win key.
-            "win": Key.cmd, "windows": Key.cmd, "meta": Key.cmd, "super": Key.cmd,
-            "command": Key.cmd, "cmd": Key.cmd,
-            "capslock": Key.caps_lock,
-            "printscreen": Key.print_screen, "prtsc": Key.print_screen,
-            "menu": Key.menu,
+            "shift": Key.shift, "alt": Key.alt,
+            "win": Key.cmd, "windows": Key.cmd, "command": Key.cmd,  # no Command key on Windows
+            "capslock": Key.caps_lock, "printscreen": Key.print_screen,
             **{f"f{i}": getattr(Key, f"f{i}") for i in range(1, 13)},
         }
 

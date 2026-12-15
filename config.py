@@ -1,0 +1,25 @@
+"""Settings shared by the whole bot."""
+
+import os
+
+from dotenv import load_dotenv
+
+CHAT_MODEL = "openai/gpt-6.1-terra"
+WHISPER_MODEL = "openai/whisper-large-v3-turbo"
+OPENROUTER_URL = "https://openrouter.ai/api/v1"
+
+# OPENROUTER_API_KEY from a .env file in this folder; a real environment
+# variable wins. With no key we send no Authorization header (in Claude Code
+# cloud a proxy adds it).
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
+
+
+def auth_headers():
+    key = os.environ.get("OPENROUTER_API_KEY")
+    return {"Authorization": f"Bearer {key}"} if key else {}
+
+
+# Windows marks keyboard and mouse events sent by software (i.e. by the bot
+# itself) with these flags, so our hotkeys can ignore them.
+LLKHF_INJECTED = 0x10
+LLMHF_INJECTED = 0x01

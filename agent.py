@@ -1,8 +1,9 @@
 """The agent loop: screenshot -> model -> tool calls -> results -> screenshot ...
 
-Runs in a background thread. The terminal UI (main.py) talks to it through
-send(), pause flags and clear(). Anything that wants to follow along live
-(the on-screen pop-up) registers with add_listener() and gets events:
+Runs in a background thread. The terminal (main.py) talks to it through
+send(), clear(), manual_pause and hold()/release(). Everything it has to say
+goes out as events to whoever called add_listener() (the terminal and the
+pop-up):
 
   ("turn", {})                    the model starts a new answer
   ("reasoning", {"text": delta})  a piece of its thinking summary
@@ -10,30 +11,23 @@ send(), pause flags and clear(). Anything that wants to follow along live
   ("tool", {"name", "args"})      it is about to run a tool
   ("done", {"text", "tools"})     the answer is complete (tools = number of tool calls)
   ("status", {"state"})           idle / thinking / acting / replanning / error
+  ("notice", {"text"})            a one-line message for the user, e.g. an error
 """
 
 import base64
 import json
-import os
 import queue
 import threading
 import time
 
 import requests
 
+from config import CHAT_MODEL, OPENROUTER_URL, auth_headers
 from prompt import SYSTEM_PROMPT
 from tools import MAX_WAIT_MS, TOOLS
 
-try:
-    from dotenv import load_dotenv
-except ImportError:
-    def load_dotenv(*args, **kwargs):
-        return False
-
-MODEL = "openai/gpt-6.1-terra"
 REASONING_EFFORT = "low"      # none / low / medium / high: higher is slower but more careful
 REASONING_SUMMARY = "auto"    # ask for a readable summary of the thinking (shown in the pop-up)
-OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 REQUEST_TIMEOUT = 90
 
 KEEP_SCREENSHOTS = 3          # older screenshots are dropped from the history to save tokens
@@ -41,25 +35,16 @@ SETTLE_SECONDS = 0.5          # let the screen update after actions before the n
 MAX_STEPS_PER_MESSAGE = 60    # pause and check in after this many model turns without a user message
 MAX_API_FAILURES = 3
 
-# OPENROUTER_API_KEY from a .env file in the project folder; a real
-# environment variable wins. With no key we send no Authorization header
-# (in Claude Code cloud a proxy adds it).
-load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
-API_KEY = os.environ.get("OPENROUTER_API_KEY")
-
 
 def call_openrouter(messages, on_delta=None, cancel=None):
     """Stream one answer from the model. on_delta(kind, text) gets each piece
     of thinking ("reasoning") and reply ("text") as it arrives. Setting the
     `cancel` Event stops reading. Returns {"content": str, "tool_calls": [...]}."""
-    headers = {"Content-Type": "application/json"}
-    if API_KEY:
-        headers["Authorization"] = f"Bearer {API_KEY}"
     response = requests.post(
-        OPENROUTER_URL,
-        headers=headers,
+        OPENROUTER_URL + "/chat/completions",
+        headers=auth_headers(),
         json={
-            "model": MODEL,
+            "model": CHAT_MODEL,
             "messages": messages,
             "tools": TOOLS,
             "tool_choice": "auto",
@@ -105,16 +90,14 @@ def call_openrouter(messages, on_delta=None, cancel=None):
 
 
 class Agent:
-    def __init__(self, computer, capture, call_model=call_openrouter, log=print):
+    def __init__(self, computer, capture, call_model=call_openrouter):
         self.computer = computer
         self.capture = capture
         self.call_model = call_model
-        self.log = log
 
         self.inbox = queue.Queue()          # user messages not yet shown to the model
         self.manual_pause = threading.Event()   # Shift+P
-        self.typing_pause = threading.Event()   # the user is typing a message
-        self.voice_pause = threading.Event()    # the user is holding Shift to dictate
+        self.holds = set()                  # why the user wants it to hold still: "typing", "voice"
         self.stopped = threading.Event()
         self.acting = threading.Event()     # set while the bot is pressing keys (type / keypress)
         self._clear_requested = threading.Event()
@@ -125,7 +108,7 @@ class Agent:
         self.state = "idle"                 # idle / thinking / acting / replanning / error
         self._listeners = []
 
-    # --- live events (for the pop-up) ---
+    # --- events (for the terminal and the pop-up) ---
     def add_listener(self, callback):
         """callback(kind, data) is called from the agent's threads; keep it quick."""
         self._listeners.append(callback)
@@ -141,6 +124,9 @@ class Agent:
         self.state = state
         self.emit("status", state=state)
 
+    def notice(self, text):
+        self.emit("notice", text=text)
+
     # --- called from the UI thread ---
     def send(self, text):
         self.inbox.put(text)
@@ -152,14 +138,26 @@ class Agent:
     def stop(self):
         self.stopped.set()
 
-    @property
-    def holding(self):
-        """The user is typing or talking: hold still until they finish."""
-        return self.typing_pause.is_set() or self.voice_pause.is_set()
+    def hold(self, reason):
+        """The user is typing or talking: hold still until release(reason)."""
+        self.holds.add(reason)
+
+    def release(self, reason):
+        self.holds.discard(reason)
 
     @property
     def paused(self):
-        return self.manual_pause.is_set() or self.holding
+        return self.manual_pause.is_set() or bool(self.holds)
+
+    def interruption(self):
+        """Why the current step should stop, or None to carry on."""
+        if self.stopped.is_set():
+            return "the agent was stopped"
+        if not self.inbox.empty():
+            return "the user sent a new message"
+        if self.paused:
+            return "the user paused you"
+        return None
 
     # --- the loop ---
     def run(self):
@@ -175,7 +173,7 @@ class Agent:
                     continue
                 self.step()
             except Exception as e:  # never let the thread die
-                self.log(f"[error] {e}")
+                self.notice(f"[error] {e}")
                 time.sleep(1)
 
     def _drain_inbox(self):
@@ -219,7 +217,6 @@ class Agent:
             self.messages.pop()
             for t in new_texts + self._drain_inbox():
                 self.inbox.put(t)
-            self.log("[got your message: re-planning]")
             return
 
         text = (message.get("content") or "").strip()
@@ -229,13 +226,9 @@ class Agent:
             stored.pop("tool_calls")
         self.messages.append(stored)
         self.emit("done", text=text, tools=len(tool_calls))
-
-        if text:
-            self.log(f"AI: {text}")
         if not tool_calls:
             self.busy = False
             self._set_state("idle")
-            self.log("[waiting for your next message]")
             return
 
         self._set_state("acting")
@@ -245,8 +238,8 @@ class Agent:
         if self.steps_since_user >= MAX_STEPS_PER_MESSAGE:
             self.manual_pause.set()
             self.steps_since_user = 0
-            self.log(f"[paused after {MAX_STEPS_PER_MESSAGE} steps: press Shift+P to "
-                     f"let it keep going, or type a message]")
+            self.notice(f"[paused after {MAX_STEPS_PER_MESSAGE} steps: press Shift+P to "
+                        f"let it keep going, or type a message]")
         time.sleep(SETTLE_SECONDS)
 
     def _call_interruptibly(self):
@@ -285,7 +278,7 @@ class Agent:
                 return self._call_interruptibly()
             except Exception as e:
                 failures += 1
-                self.log(f"[API error {failures}/{MAX_API_FAILURES}] {e}")
+                self.notice(f"[API error {failures}/{MAX_API_FAILURES}] {e}")
                 if failures >= MAX_API_FAILURES:
                     break
                 time.sleep(2 * failures)
@@ -295,7 +288,7 @@ class Agent:
         for t in new_texts:
             self.inbox.put(t)
         self.manual_pause.set()
-        self.log("[paused: the model didn't answer. Press Shift+P to retry]")
+        self.notice("[paused: the model didn't answer. Press Shift+P to retry]")
         return None
 
     def _run_tool_calls(self, tool_calls, shot):
@@ -310,16 +303,15 @@ class Agent:
                 # While the user is typing or talking, hold still rather than
                 # give up: if they cancel, carry on; if they send a message,
                 # skip the rest.
-                while self.holding and not self.manual_pause.is_set() and not self.stopped.is_set():
+                while self.holds and not self.manual_pause.is_set() and not self.stopped.is_set():
                     time.sleep(0.05)
-                interrupted = self._interrupt_reason()
+                interrupted = self.interruption()
 
             if interrupted:
                 result = f"Not run: {interrupted}. Look at the new screenshot before acting again."
             else:
                 try:
                     args = json.loads(raw_args)
-                    self.log(f"  -> {name}({_short_args(args)})")
                     self.emit("tool", name=name, args=args)
                     result = self._run_one(name, args, shot)
                 except json.JSONDecodeError:
@@ -327,31 +319,16 @@ class Agent:
                 except Exception as e:
                     result = f"Error: {e}"
                 if result.startswith("Error"):
-                    self.log(f"     {result}")
+                    self.notice(f"     {result}")
 
             self.messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": result})
-
-    def _interrupt_reason(self):
-        if self.stopped.is_set():
-            return "the agent was stopped"
-        if not self.inbox.empty():
-            return "the user sent a new message"
-        if self.paused:
-            return "the user paused you"
-        return None
-
-    def should_stop_action(self):
-        """For long actions (typing a long text): stop partway if the user
-        sends a message, pauses, or quits."""
-        return (self.stopped.is_set() or self.manual_pause.is_set()
-                or self.voice_pause.is_set() or not self.inbox.empty())
 
     def _run_one(self, name, args, shot):
         if name == "wait":
             ms = max(0, min(int(args.get("ms", 0)), MAX_WAIT_MS))
             end = time.time() + ms / 1000
             while time.time() < end:  # stays responsive to Shift+P and new messages
-                if self.paused or self.stopped.is_set() or not self.inbox.empty():
+                if self.interruption():
                     return f"Waited {ms - int((end - time.time()) * 1000)} ms (interrupted)."
                 time.sleep(0.05)
             return f"Waited {ms} ms."
@@ -361,8 +338,7 @@ class Agent:
         if sends_keys:
             self.acting.set()
         try:
-            if hasattr(self.computer, "should_stop"):
-                self.computer.should_stop = self.should_stop_action
+            self.computer.should_stop = lambda: self.interruption() is not None  # long `type` stops partway
             return self.computer.run(name, args, shot)
         finally:
             if sends_keys:
@@ -388,8 +364,3 @@ class Agent:
 
 
 _STEERED = object()  # _ask_model's answer when a new user message cut it short
-
-
-def _short_args(args):
-    text = ", ".join(f"{k}={v!r}" for k, v in args.items() if v is not None)
-    return text if len(text) <= 120 else text[:117] + "..."

@@ -2,7 +2,6 @@
 
 import ctypes
 import io
-import sys
 from dataclasses import dataclass
 
 import mss
@@ -25,22 +24,7 @@ def make_dpi_aware():
     """Make Windows report real pixels. Without this, on a screen scaled to
     125% or 150% the screenshot and the mouse disagree about where things are.
     Call it once, before anything touches the screen or the mouse."""
-    if sys.platform != "win32":
-        return
-    try:  # Windows 10 1703+: per-monitor v2
-        if ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
-            return
-    except (AttributeError, OSError):
-        pass
-    try:  # Windows 8.1+
-        ctypes.windll.shcore.SetProcessDpiAwareness(2)
-        return
-    except (AttributeError, OSError):
-        pass
-    try:
-        ctypes.windll.user32.SetProcessDPIAware()
-    except (AttributeError, OSError):
-        pass
+    ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))  # per-monitor v2
 
 
 class _POINT(ctypes.Structure):
@@ -57,8 +41,6 @@ _CURSOR_SHOWING = 0x1
 
 def cursor_position():
     """Real screen position of the mouse, or None if it's hidden / unknown."""
-    if sys.platform != "win32":
-        return None
     info = _CURSORINFO(cbSize=ctypes.sizeof(_CURSORINFO))
     if not ctypes.windll.user32.GetCursorInfo(ctypes.byref(info)):
         return None

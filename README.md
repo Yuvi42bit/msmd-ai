@@ -50,8 +50,8 @@ A small bar at the top of the screen shows what's going on:
 - whether you're dictating, it's transcribing, you're typing, or it's paused
 
 Only you see it. The window is excluded from screen capture, so it never appears in the AI's
-screenshots (on Windows older than 10 version 2004, it hides for the instant each screenshot is
-taken). Clicks pass straight through it. Turn it off with `SHOW_OVERLAY = False` in `main.py`.
+screenshots (this needs Windows 10 version 2004 or later; on older versions the bot warns you
+that the AI can see it). Clicks pass straight through it. Turn it off with `SHOW_OVERLAY = False` in `main.py`.
 It needs tkinter, which the normal python.org installer includes.
 
 ### Voice
@@ -84,9 +84,21 @@ You can send a message at any time, and the bot reacts right away, whatever it's
 4. Each result goes back as a `tool` message, then a fresh screenshot is taken, and the loop
    repeats until the model replies without a tool call.
 
-Only the 3 newest screenshots are kept in the history to save tokens. Settings such as the
-model, reasoning effort and screenshot size are constants at the top of `agent.py` and
-`screen.py`. The system prompt is in `prompt.py`.
+Only the 3 newest screenshots are kept in the history to save tokens.
+
+Where things are:
+
+| File | What's in it |
+| --- | --- |
+| `main.py` | Starts everything; the terminal |
+| `agent.py` | The agent loop (reasoning effort and other settings at the top) |
+| `prompt.py` | The system prompt |
+| `tools.py` | Tool schemas and the mouse/keyboard code |
+| `screen.py` | Screenshots (size setting at the top) |
+| `dictate.py` | Voice input |
+| `hotkeys.py` | The global Shift / Shift+P hook |
+| `overlay.py` | The pop-up |
+| `config.py` | Model names and the API key |
 
 ## Safety
 
