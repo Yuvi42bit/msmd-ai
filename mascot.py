@@ -241,7 +241,17 @@ class Mascot:
         self.state = None
         self.index = 0
         self.job = None
+        self.grid = None
         self.set_state("sleep")
+
+    def set_pixel(self, pixel):
+        """Redraws the monkey at a new size (pixel = screen pixels per sprite pixel)."""
+        if pixel == self.pixel:
+            return
+        self.pixel = pixel
+        self.canvas.configure(width=WIDTH * pixel, height=HEIGHT * pixel)
+        if self.grid:
+            self._draw(self.grid)
 
     def set_state(self, state):
         if state == self.state:
@@ -263,6 +273,7 @@ class Mascot:
         self._show()
 
     def _draw(self, grid):
+        self.grid = grid
         p = self.pixel
         self.canvas.delete("all")
         for r, row in enumerate(grid):
