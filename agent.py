@@ -30,7 +30,8 @@ REASONING_EFFORT = "low"      # none / low / medium / high: higher is slower but
 REASONING_SUMMARY = "auto"    # ask for a readable summary of the thinking (shown in the pop-up)
 REQUEST_TIMEOUT = 90
 
-KEEP_SCREENSHOTS = 3          # older screenshots are dropped from the history to save tokens
+KEEP_SCREENSHOTS = 1          # only the newest screenshot is sent; older steps keep their
+                              # text (your messages, mouse position, replies, tool results)
 KEEP_FULL_STEPS = 6           # the newest steps keep every detail; older ones are summarized
 COMPACT_BATCH = 10            # summarize this many steps at a time, so the start of the history
                               # stays the same between requests (helps prompt caching)
