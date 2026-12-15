@@ -3,13 +3,12 @@ is doing: thinking (live), its replies, the action it's taking, and whether
 you're dictating, typing or have it paused.
 
 You see it, the AI doesn't: the window is excluded from screen capture
-(Windows 10 2004+), so it never shows up in the bot's screenshots. On older
-Windows it's hidden for the instant each screenshot is taken instead. Clicks
-go straight through it, so it never blocks the bot or you.
+(Windows 10 version 2004 or later), so it never shows up in the bot's
+screenshots. Clicks go straight through it, so it never blocks the bot or you.
 """
 
+import ctypes
 import queue
-import sys
 import threading
 import time
 
@@ -37,8 +36,6 @@ WS_EX_TOOLWINDOW = 0x00000080    # no taskbar button
 WS_EX_NOACTIVATE = 0x08000000    # never takes focus
 WS_EX_TOPMOST = 0x00000008
 WDA_EXCLUDEFROMCAPTURE = 0x11
-SW_HIDE = 0
-SW_SHOWNOACTIVATE = 4
 DWMWA_WINDOW_CORNER_PREFERENCE = 33
 DWMWCP_ROUND = 2
 
@@ -145,34 +142,12 @@ class Overlay:
         self.model = OverlayState()
         self.events = queue.Queue()
         self.excluded_from_capture = False
-        self._requests = queue.Queue()   # ("hide"|"show", Event) from other threads
         self._ready = threading.Event()
-        self._hwnd = None
         agent.add_listener(lambda kind, data: self.events.put((kind, data)))
 
     # --- called from other threads ---
     def set_voice(self, state):
         self.events.put(("voice", {"state": state}))
-
-    def wrap_capture(self, capture):
-        """Return a capture function that keeps the pop-up out of screenshots
-        even where Windows can't exclude it (hides it for that instant)."""
-        def wrapped():
-            if self.excluded_from_capture or not self._ready.is_set():
-                return capture()
-            self._request("hide")
-            try:
-                return capture()
-            finally:
-                self._request("show", wait=False)
-        return wrapped
-
-    def _request(self, what, wait=True):
-        done = threading.Event()
-        self._requests.put((what, done))
-        if wait:
-            done.wait(0.5)
-            time.sleep(0.03)  # let the screen redraw without it
 
     def start(self):
         threading.Thread(target=self._run, daemon=True).start()
@@ -184,12 +159,8 @@ class Overlay:
         import tkinter as tk
         import tkinter.font as tkfont
 
-        windows = sys.platform == "win32"
-        user32 = None
-        if windows:
-            import ctypes
-            user32 = ctypes.windll.user32
-            focused_before = user32.GetForegroundWindow()
+        user32 = ctypes.windll.user32
+        focused_before = user32.GetForegroundWindow()
 
         root = tk.Tk()
         root.overrideredirect(True)
@@ -215,12 +186,10 @@ class Overlay:
                          anchor="w", wraplength=wrap)
 
         root.update_idletasks()
-        if windows:
-            self._style_window(root, user32)
+        self._style_window(root, user32)
         root.attributes("-alpha", OPACITY)
 
         shown = {"value": None}
-        visible = {"value": True}
 
         def place():
             root.update_idletasks()
@@ -229,26 +198,6 @@ class Overlay:
             root.geometry(f"{width}x{height}+{x}+{TOP_MARGIN}")
 
         def tick():
-            while True:  # hide/show requests from the capture thread
-                try:
-                    what, done = self._requests.get_nowait()
-                except queue.Empty:
-                    break
-                if what == "hide" and visible["value"]:
-                    if self._hwnd:
-                        user32.ShowWindow(self._hwnd, SW_HIDE)
-                    else:
-                        root.withdraw()
-                    visible["value"] = False
-                elif what == "show" and not visible["value"]:
-                    if self._hwnd:  # show without taking focus
-                        user32.ShowWindow(self._hwnd, SW_SHOWNOACTIVATE)
-                    else:
-                        root.deiconify()
-                    visible["value"] = True
-                root.update_idletasks()
-                done.set()
-
             while True:
                 try:
                     kind, data = self.events.get_nowait()
@@ -258,7 +207,7 @@ class Overlay:
 
             view = self.model.view(
                 paused=self.agent.manual_pause.is_set(),
-                typing=self.agent.typing_pause.is_set(),
+                typing="typing" in self.agent.holds,
             )
             if view != shown["value"]:
                 shown["value"] = view
@@ -275,30 +224,22 @@ class Overlay:
             root.after(50, tick)
 
         place()
-        if windows and user32.GetForegroundWindow() != focused_before:
+        if user32.GetForegroundWindow() != focused_before:
             user32.SetForegroundWindow(focused_before)  # don't steal focus from the terminal
         self._ready.set()
         root.after(50, tick)
         root.mainloop()
 
     def _style_window(self, root, user32):
-        import ctypes
-
-        hwnd = self._hwnd = int(root.wm_frame(), 16)
+        hwnd = int(root.wm_frame(), 16)
         style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
         user32.SetWindowLongW(
             hwnd, GWL_EXSTYLE,
             style | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW
             | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
         )
-        try:
-            self.excluded_from_capture = bool(
-                user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE))
-        except (AttributeError, OSError):
-            self.excluded_from_capture = False
-        try:  # rounded corners on Windows 11
-            pref = ctypes.c_int(DWMWCP_ROUND)
-            ctypes.windll.dwmapi.DwmSetWindowAttribute(
-                hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ctypes.byref(pref), ctypes.sizeof(pref))
-        except (AttributeError, OSError):
-            pass
+        self.excluded_from_capture = bool(
+            user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE))
+        pref = ctypes.c_int(DWMWCP_ROUND)  # rounded corners on Windows 11 (ignored on 10)
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(
+            hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ctypes.byref(pref), ctypes.sizeof(pref))

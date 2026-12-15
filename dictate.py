@@ -3,7 +3,8 @@ OpenRouter) turns it into text.
 
     python dictate.py     try it on its own: prints what you said
 
-main.py uses ShiftDictation to send what you say to the bot.
+main.py uses ShiftDictation to send what you say to the bot; hotkeys.py feeds
+it the Shift presses.
 
 Holding Shift only counts as dictation when Shift is held on its own: press
 any other key (a capital letter, Shift+P) or a mouse button while holding it
@@ -12,21 +13,14 @@ and the recording is thrown away, so normal typing isn't affected.
 
 import collections
 import io
-import os
 import threading
 import time
 import wave
 
 import requests
 
-try:
-    from dotenv import load_dotenv
-except ImportError:
-    def load_dotenv(*args, **kwargs):
-        return False
+from config import OPENROUTER_URL, WHISPER_MODEL, auth_headers
 
-MODEL = "openai/whisper-large-v3-turbo"
-TRANSCRIBE_URL = "https://openrouter.ai/api/v1/audio/transcriptions"
 LANGUAGE = "en"          # skips language detection; None = automatic
 
 SAMPLE_RATE = 16_000     # what Whisper uses internally
@@ -34,16 +28,6 @@ PREROLL_SECONDS = 0.3    # audio kept from just before Shift went down, so the f
 MIN_HOLD_SECONDS = 0.35  # shorter Shift presses are ignored (normal typing)
 MIN_SPEECH_SECONDS = 0.3
 SILENCE_RMS = 120        # quieter than this (int16 RMS) counts as silence and isn't sent
-
-LLKHF_INJECTED = 0x10    # keyboard events sent by software (the bot)
-LLMHF_INJECTED = 0x01    # same for the mouse
-
-load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
-
-
-def _headers():
-    key = os.environ.get("OPENROUTER_API_KEY")
-    return {"Authorization": f"Bearer {key}"} if key else {}
 
 
 class Microphone:
@@ -111,12 +95,12 @@ def is_silent(samples):
 
 def transcribe(wav_bytes):
     """Send WAV audio to Whisper; returns the text."""
-    data = {"model": MODEL}
+    data = {"model": WHISPER_MODEL}
     if LANGUAGE:
         data["language"] = LANGUAGE
     response = requests.post(
-        TRANSCRIBE_URL,
-        headers=_headers(),
+        OPENROUTER_URL + "/audio/transcriptions",
+        headers=auth_headers(),
         files={"file": ("speech.wav", wav_bytes, "audio/wav")},
         data=data,
         timeout=60,
@@ -151,7 +135,9 @@ def dictate(stop, cancel=None, mic=None, on_transcribing=None):
 
 
 class ShiftDictation:
-    """Hold Shift (on its own) to dictate; release to finish.
+    """Hold Shift (on its own) to dictate; release to finish. hotkeys.py calls
+    shift_down(), shift_up() and cancel() (another key or a click while Shift
+    is held).
 
     Callbacks (all optional):
       on_press()        Shift went down: a recording might be starting
@@ -162,48 +148,36 @@ class ShiftDictation:
       on_done()         always called last, whatever happened
     """
 
-    def __init__(self, on_text, on_press=None, on_listening=None, on_error=None, on_done=None,
-                 on_transcribing=None):
-        from pynput import keyboard, mouse
-
-        self._keyboard, self._mouse = keyboard, mouse
+    def __init__(self, on_text, on_press=None, on_listening=None, on_transcribing=None,
+                 on_error=None, on_done=None):
+        nothing = lambda *a: None
         self.on_text = on_text
-        self.on_press = on_press or (lambda: None)
-        self.on_listening = on_listening or (lambda: None)
-        self.on_error = on_error or (lambda e: None)
-        self.on_done = on_done or (lambda: None)
-        self.on_transcribing = on_transcribing or (lambda: None)
+        self.on_press = on_press or nothing
+        self.on_listening = on_listening or nothing
+        self.on_transcribing = on_transcribing or nothing
+        self.on_error = on_error or nothing
+        self.on_done = on_done or nothing
 
         self.mic = Microphone()
-        self._shifts = (keyboard.Key.shift, keyboard.Key.shift_l, keyboard.Key.shift_r)
         self._lock = threading.Lock()
         self._held = False
-        self._pressed_at = 0.0
-        self._stop = None
-        self._cancel = None
         self._busy = False  # a recording or transcription is in progress
+        self._pressed_at = 0.0
+        self._stop = self._cancel = None
 
-    # --- key / mouse events ---
-    def _key_down(self, key):
+    def shift_down(self):
         with self._lock:
-            if key in self._shifts:
-                if self._held or self._busy:
-                    return  # key repeat, or still transcribing the last one
-                self._held = True
-                self._busy = True
-                self._pressed_at = time.time()
-                self._stop, self._cancel = threading.Event(), threading.Event()
-                stop, cancel = self._stop, self._cancel
-            else:
-                self._cancel_current()
-                return
+            if self._busy:
+                return  # still transcribing the last one
+            self._held = self._busy = True
+            self._pressed_at = time.time()
+            self._stop, self._cancel = threading.Event(), threading.Event()
+            stop, cancel = self._stop, self._cancel
         self.on_press()
         threading.Thread(target=self._record, args=(stop, cancel), daemon=True).start()
         threading.Timer(MIN_HOLD_SECONDS, self._announce, args=(cancel,)).start()
 
-    def _key_up(self, key):
-        if key not in self._shifts:
-            return
+    def shift_up(self):
         with self._lock:
             if not self._held:
                 return
@@ -212,15 +186,11 @@ class ShiftDictation:
                 self._cancel.set()
             self._stop.set()
 
-    def _mouse_down(self, x, y, button, pressed):
-        if pressed:
-            with self._lock:
-                self._cancel_current()  # Shift+click: not a dictation
-
-    def _cancel_current(self):
-        if self._held and self._cancel is not None:
-            self._cancel.set()
-            self._stop.set()
+    def cancel(self):
+        with self._lock:
+            if self._held:
+                self._cancel.set()
+                self._stop.set()
 
     def _announce(self, cancel):
         with self._lock:
@@ -240,38 +210,16 @@ class ShiftDictation:
                 self._busy = False
             self.on_done()
 
-    # --- start / stop ---
-    def start(self):
-        def key_filter(msg, data):
-            return not (data.flags & LLKHF_INJECTED)
-
-        def mouse_filter(msg, data):
-            return not (data.flags & LLMHF_INJECTED)
-
-        self._kb_listener = self._keyboard.Listener(
-            on_press=self._key_down, on_release=self._key_up, win32_event_filter=key_filter
-        )
-        self._mouse_listener = self._mouse.Listener(
-            on_click=self._mouse_down, win32_event_filter=mouse_filter
-        )
-        for listener in (self._kb_listener, self._mouse_listener):
-            listener.daemon = True
-            listener.start()
-        return self
-
-    def stop(self):
-        self._kb_listener.stop()
-        self._mouse_listener.stop()
-        self.mic.close()
-
 
 if __name__ == "__main__":
+    from hotkeys import start_hotkeys
+
     print("Hold Shift and talk; release to transcribe. Ctrl+C to quit.")
-    ShiftDictation(
+    start_hotkeys(dictation=ShiftDictation(
         on_text=lambda t: print("You said:", t),
         on_listening=lambda: print("[listening...]"),
         on_error=lambda e: print("[dictation error]", e),
-    ).start()
+    ))
     try:
         while True:
             time.sleep(1)
