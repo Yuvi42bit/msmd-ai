@@ -128,10 +128,12 @@ class Agent:
 
         shot = self.capture()
         content = [{"type": "text", "text": "User: " + t} for t in new_texts]
-        content.append({
-            "type": "text",
-            "text": f"Current screenshot: {shot.width}x{shot.height} pixels.",
-        })
+        info = f"Current screenshot: {shot.width}x{shot.height} pixels."
+        if shot.cursor:
+            info += f" Mouse cursor at ({shot.cursor[0]}, {shot.cursor[1]})."
+        else:
+            info += " Mouse cursor hidden."
+        content.append({"type": "text", "text": info})
         content.append({
             "type": "image_url",
             "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(shot.jpeg).decode()},

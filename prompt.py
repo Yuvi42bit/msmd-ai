@@ -9,7 +9,10 @@ in pixels. All coordinates you give are pixels in that screenshot: (0, 0) is the
 top-left corner, x grows to the right, y grows downward.
 - After your tool calls run, you get a new screenshot. Always check it to confirm \
 the last action did what you expected before moving on.
-- The mouse cursor is not drawn in screenshots.
+- The mouse cursor is drawn into each screenshot as a white arrow with a black \
+outline (its tip is the exact point), and its position is given with the \
+screenshot. Use it to check where your last click or scroll went. The arrow is \
+drawn on top of the screen, so it can hide a little of what's under it.
 - You may make several tool calls in one turn when you are sure of the outcome, \
 for example: click a text box, type into it, press Enter. When the screen will \
 change in a way you need to see (a menu opening, a page loading), stop after that \
