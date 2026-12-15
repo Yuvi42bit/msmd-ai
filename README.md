@@ -57,6 +57,16 @@ OPENROUTER_API_KEY=sk-or-...
 python main.py
 ```
 
+Or install the `msmd` command once, from this folder, and then start the bot from any terminal:
+
+```
+pip install -e .
+msmd
+```
+
+`-e` keeps it pointing at this folder, so code edits and the `.env` key are picked up without
+reinstalling.
+
 Type an instruction and press Enter, e.g. `open notepad and write a haiku about rain`.
 
 | Key | What it does |
