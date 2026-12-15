@@ -1,9 +1,37 @@
-# Windows computer-use agent
+# MSMD
+
+### Monkey See Monkey Do!
 
 **Version 1.0 (MVP)**
 
-An AI agent that controls a Windows PC. It sees the screen through screenshots and
-uses the mouse and keyboard through native tool calls to GPT-6.1 Terra (via OpenRouter).
+**Agentic loop**
+
+1. **Screenshot:** `mss` captures the whole screen and shrinks it to 1280 px wide (to save
+   tokens). The image is sent with its size in pixels and the mouse cursor's position.
+2. **Model:** GPT-6.1 Terra (via OpenRouter) sees the system prompt, the recent conversation
+   (your messages and its replies), and the newest screenshot. It replies with tool calls,
+   which the bot runs, or with plain text, which is a chat reply that waits for your next
+   message.
+3. **Tools:** the bot runs the tool calls, then takes a new screenshot and repeats.
+   - `click`: click, double-click or drag at (x, y)
+   - `type`: type a whole string; a newline presses Enter
+   - `keypress`: press a key or combination, e.g. `["Control", "c"]`
+   - `scroll`: scroll at (x, y) by wheel notches
+   - `wait`: pause up to 10 seconds while something loads
+4. **Memory:** only the 3 newest screenshots are kept in the conversation.
+
+**Human control**
+
+- **Steering:** a message you send while the model is still thinking cancels that request, and
+  the bot re-plans straight away. Long typing and waits also stop partway.
+- **Hold Shift (voice):** hold Shift on its own and speak. The bot won't run its next actions
+  while you hold Shift. Holding Shift for less than 0.35 seconds counts as a tap and is ignored.
+  When you release, the recording goes to Whisper Large v3 Turbo (via OpenRouter), and the text
+  is sent to the bot as your message.
+- **Shift+P:** starts or pauses the bot. Plain P just types a letter.
+- **Typing:** while paused, you can type instructions. They're queued and run when you resume.
+- **Pop-up:** a bar at the top of the screen shows the bot's thinking, replies and status. It is
+  excluded from the AI's screenshots and lets clicks through.
 
 ## Setup
 
