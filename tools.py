@@ -154,7 +154,8 @@ MAX_WAIT_MS = 10_000
 DEFAULT_FIND_MS = 2_000   # how long click_element / wait_for wait by default
 MAX_SCROLL_NOTCHES = 30
 DRAG_STEPS = 20
-TYPE_CHUNK = 8
+TYPE_CHUNK = 8          # check whether the user wants it to stop every this many characters
+TYPE_DELAY = 0.01       # seconds between characters, so fast typing doesn't come out garbled
 
 
 def _normalize(name):
@@ -248,11 +249,14 @@ class Computer:
 
     def type(self, shot, text):
         # pynput types each character as Unicode input and turns \n into Enter.
-        # Typed in small chunks so the user can cut a long text short.
-        for start in range(0, len(text), TYPE_CHUNK):
-            if self.should_stop():
-                return f"Stopped by the user after typing {start} of {len(text)} characters."
-            self.keyboard.type(text[start:start + TYPE_CHUNK])
+        # One character at a time with a tiny pause between them: sent all at
+        # once, some apps drop or reorder keys. Every TYPE_CHUNK characters it
+        # checks whether the user wants it to stop, to cut a long text short.
+        for i, char in enumerate(text):
+            if i % TYPE_CHUNK == 0 and self.should_stop():
+                return f"Stopped by the user after typing {i} of {len(text)} characters."
+            self.keyboard.type(char)
+            time.sleep(TYPE_DELAY)
         return f"typed {len(text)} characters"
 
     def keypress(self, shot, keys):
