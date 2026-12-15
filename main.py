@@ -24,6 +24,8 @@ make_dpi_aware()  # before anything touches the screen or the mouse
 from agent import MODEL, Agent  # noqa: E402
 from tools import Computer      # noqa: E402
 
+SHOW_OVERLAY = True   # the pop-up at the top of the screen (only you see it)
+
 LLKHF_INJECTED = 0x10  # set on key events sent by software (i.e. by the bot itself)
 VK_P = 0x50
 
@@ -193,7 +195,19 @@ def start_hotkey(console):
     return listener
 
 
-def start_dictation(console):
+def start_overlay(agent):
+    """The pop-up at the top of the screen. Returns None if it can't start."""
+    try:
+        from overlay import Overlay
+        overlay = Overlay(agent).start()
+    except Exception as e:  # e.g. Python installed without tkinter
+        print(f"Pop-up off: {e}")
+        return None
+    agent.capture = overlay.wrap_capture(agent.capture)  # keep it out of the AI's screenshots
+    return overlay
+
+
+def start_dictation(console, overlay=None):
     """Hold Shift to talk to the bot. Returns None if there's no mic or the
     audio packages aren't installed."""
     try:
@@ -204,9 +218,11 @@ def start_dictation(console):
 
     agent = console.agent
     state = {"listening": False, "heard": False}
+    set_voice = overlay.set_voice if overlay else (lambda s: None)
 
     def on_listening():
         state.update(listening=True, heard=False)
+        set_voice("listening")
         console.log("[listening... release Shift to send]")
 
     def on_text(text):
@@ -215,6 +231,7 @@ def start_dictation(console):
         console.submit(text)
 
     def on_done():
+        set_voice("")
         agent.voice_pause.clear()  # after on_text, so the message is already queued
         if state["listening"] and not state["heard"]:
             console.log("[nothing sent]")
@@ -225,6 +242,7 @@ def start_dictation(console):
             on_text=on_text,
             on_press=agent.voice_pause.set,      # hold still while Shift is down
             on_listening=on_listening,
+            on_transcribing=lambda: set_voice("transcribing"),
             on_error=lambda e: console.log(f"[dictation error] {e}"),
             on_done=on_done,
         ).start()
@@ -244,8 +262,9 @@ def main():
 
     threading.Thread(target=agent.run, daemon=True).start()
     if windows:
-        start_hotkey(console)
-        start_dictation(console)
+        start_hotkey(console)  # first: it remembers this terminal as the focused window
+        overlay = start_overlay(agent) if SHOW_OVERLAY else None
+        start_dictation(console, overlay)
 
     print(f"Computer-use bot ({MODEL}). Type an instruction and press Enter.")
     print("Hold Shift to talk, or type. Shift+P pauses/resumes. /help for more.\n")

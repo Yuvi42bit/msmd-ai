@@ -34,6 +34,26 @@ Type an instruction and press Enter, e.g. `open notepad and write a haiku about 
 
 When the bot finishes or needs something from you, it says so and waits for your next message.
 
+### Chatting
+
+It's not just for tasks. Ask a question or brainstorm and it simply answers. Ask it to do
+something and it switches to using the computer. When it starts a task it states its plan,
+and at each step it says what it's trying to do.
+
+### Pop-up
+
+A small bar at the top of the screen shows what's going on:
+
+- its thinking, live (a summary of the model's reasoning, when it reasons)
+- its replies
+- the action it's taking, e.g. `Working: double click at (90, 90)`
+- whether you're dictating, it's transcribing, you're typing, or it's paused
+
+Only you see it. The window is excluded from screen capture, so it never appears in the AI's
+screenshots (on Windows older than 10 version 2004, it hides for the instant each screenshot is
+taken). Clicks pass straight through it. Turn it off with `SHOW_OVERLAY = False` in `main.py`.
+It needs tkinter, which the normal python.org installer includes.
+
 ### Voice
 
 Hold Shift on its own and talk. The bot holds still while you speak, and what you said is sent to

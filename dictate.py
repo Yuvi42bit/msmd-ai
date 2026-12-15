@@ -126,7 +126,7 @@ def transcribe(wav_bytes):
     return (response.json().get("text") or "").strip()
 
 
-def dictate(stop, cancel=None, mic=None):
+def dictate(stop, cancel=None, mic=None, on_transcribing=None):
     """Record until `stop` (a threading.Event) is set, then transcribe with
     Whisper and return the text. Returns "" if `cancel` was set, nothing was
     said, or Whisper only heard punctuation."""
@@ -143,6 +143,8 @@ def dictate(stop, cancel=None, mic=None):
 
     if (cancel is not None and cancel.is_set()) or is_silent(samples):
         return ""
+    if on_transcribing:
+        on_transcribing()
     text = transcribe(to_wav(samples))
     # Whisper returns things like " ." for noise.
     return text if any(ch.isalnum() for ch in text) else ""
@@ -154,12 +156,14 @@ class ShiftDictation:
     Callbacks (all optional):
       on_press()        Shift went down: a recording might be starting
       on_listening()    held long enough: it's really a dictation
+      on_transcribing() Shift released, the audio is being turned into text
       on_text(text)     what was said (only called with non-empty text)
       on_error(error)
       on_done()         always called last, whatever happened
     """
 
-    def __init__(self, on_text, on_press=None, on_listening=None, on_error=None, on_done=None):
+    def __init__(self, on_text, on_press=None, on_listening=None, on_error=None, on_done=None,
+                 on_transcribing=None):
         from pynput import keyboard, mouse
 
         self._keyboard, self._mouse = keyboard, mouse
@@ -168,6 +172,7 @@ class ShiftDictation:
         self.on_listening = on_listening or (lambda: None)
         self.on_error = on_error or (lambda e: None)
         self.on_done = on_done or (lambda: None)
+        self.on_transcribing = on_transcribing or (lambda: None)
 
         self.mic = Microphone()
         self._shifts = (keyboard.Key.shift, keyboard.Key.shift_l, keyboard.Key.shift_r)
@@ -225,7 +230,7 @@ class ShiftDictation:
 
     def _record(self, stop, cancel):
         try:
-            text = dictate(stop, cancel, self.mic)
+            text = dictate(stop, cancel, self.mic, on_transcribing=self.on_transcribing)
             if text and not cancel.is_set():
                 self.on_text(text)
         except Exception as e:
