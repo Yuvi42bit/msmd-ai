@@ -212,6 +212,9 @@ def make_dictation(console, overlay=None):
             on_error=lambda e: console.log(f"[dictation error] {e}"),
             on_done=on_done,
         )
+    except ImportError as e:  # sounddevice / numpy are imported when the mic opens
+        print(f"Voice input off ({e}). Install it with: pip install -r requirements.txt")
+        return None
     except Exception as e:  # e.g. no microphone
         print(f"Voice input off: {e}")
         return None
