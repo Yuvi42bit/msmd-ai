@@ -12,7 +12,7 @@ import threading
 import time
 
 
-def tool(name, description, **params):
+def tool(name, description, /, **params):
     """A strict-mode function schema. A parameter is a JSON-schema dict; every
     parameter is required, so optional ones are nullable ("type": [..., "null"])."""
     return {
@@ -106,6 +106,43 @@ TOOLS = [
         x=INT, y=INT, delta_x=INT, delta_y=INT,
     ),
     tool(
+        "click_element",
+        "Click a control by its visible name instead of by coordinates, e.g. "
+        "click_element('Save As'). Waits up to timeout_ms for it to appear, so you can "
+        "plan ahead in one turn: click the File menu, then click_element('Save As') "
+        "runs the moment the menu opens. Searches the app in front and its open menus "
+        "and dialogs. Case and a trailing '...' don't matter; part of the name works. "
+        "If it isn't found, the rest of your tool calls this turn are skipped and you "
+        "get a fresh screenshot. Doesn't see inside games or some custom-drawn apps: "
+        "use click there.",
+        name={"type": "string", "description": "The control's label, as shown on screen."},
+        control_type={"type": ["string", "null"],
+                      "enum": ["button", "menuitem", "edit", "listitem", "tabitem",
+                               "treeitem", "checkbox", "radiobutton", "combobox",
+                               "hyperlink", "text", None],
+                      "description": "Only match this kind of control, or null for any."},
+        button={"type": "string", "enum": ["left", "right", "middle"]},
+        action={"type": "string", "enum": ["click", "double_click"]},
+        timeout_ms={"type": ["integer", "null"],
+                    "description": "How long to wait for it to appear (default 2000, max 10000)."},
+    ),
+    tool(
+        "wait_for",
+        "Wait until a control or window with this name is on screen, then carry on "
+        "with your next tool call. Use it to check that a step worked before you "
+        "type or press keys, e.g. keypress ['Control', 's'], wait_for('Save As'), "
+        "type('notes.txt\\n'). If it doesn't appear within timeout_ms, the rest of "
+        "your tool calls this turn are skipped and you get a fresh screenshot.",
+        name={"type": "string", "description": "The label or window title to wait for."},
+        control_type={"type": ["string", "null"],
+                      "enum": ["button", "menuitem", "edit", "listitem", "tabitem",
+                               "treeitem", "checkbox", "radiobutton", "combobox",
+                               "hyperlink", "text", "window", None],
+                      "description": "Only match this kind of control, or null for any."},
+        timeout_ms={"type": ["integer", "null"],
+                    "description": "How long to wait (default 2000, max 10000)."},
+    ),
+    tool(
         "wait",
         "Do nothing for ms milliseconds, e.g. while a page or app is loading. A fresh "
         "screenshot follows. At most 10000.",
@@ -114,6 +151,7 @@ TOOLS = [
 ]
 
 MAX_WAIT_MS = 10_000
+DEFAULT_FIND_MS = 2_000   # how long click_element / wait_for wait by default
 MAX_SCROLL_NOTCHES = 30
 DRAG_STEPS = 20
 TYPE_CHUNK = 8
@@ -290,11 +328,46 @@ class Computer:
         self.mouse.scroll(delta_x, -delta_y)
         return f"scrolled ({delta_x}, {delta_y}) at ({x}, {y})"
 
+    def _find(self, name, control_type, timeout_ms):
+        import uia  # only here, so the rest works without UI Automation
+        ms = DEFAULT_FIND_MS if timeout_ms is None else max(0, min(int(timeout_ms), MAX_WAIT_MS))
+        found, seen = uia.find(name, control_type, timeout=ms / 1000, should_stop=self.should_stop)
+        if found is None:
+            if self.should_stop():
+                raise ValueError(f"stopped by the user while looking for {name!r}")
+            raise ValueError(f"no {control_type or 'control'} named {name!r} appeared within "
+                             f"{ms} ms. Clickable controls on screen: {uia.describe_nearby(seen)}")
+        return found
+
+    @staticmethod
+    def _where(shot, element):
+        """The element's center in screenshot pixels, for the model."""
+        x, y = shot.from_screen(*element.center)
+        return f"{element!r} at ({x}, {y})"
+
+    def click_element(self, shot, name, control_type=None, button="left", action="click",
+                      timeout_ms=None):
+        btn = self.buttons.get(button)
+        if btn is None:
+            raise ValueError("button must be left, right or middle")
+        if action not in ("click", "double_click"):
+            raise ValueError("action must be click or double_click")
+        element = self._find(name, control_type, timeout_ms)
+        self.mouse.position = element.center
+        time.sleep(0.05)
+        self.mouse.click(btn, 2 if action == "double_click" else 1)
+        verb = "double-clicked" if action == "double_click" else "clicked"
+        return f"{button}-{verb} {self._where(shot, element)}"
+
+    def wait_for(self, shot, name, control_type=None, timeout_ms=None):
+        return f"found {self._where(shot, self._find(name, control_type, timeout_ms))}"
+
     def run(self, name, args, shot):
         """Run one tool call. Returns a short result string for the model."""
         method = {"click": self.click, "type": self.type,
                   "keypress": self.keypress, "scroll": self.scroll,
-                  "hold": self.hold, "release": self.release}.get(name)
+                  "hold": self.hold, "release": self.release,
+                  "click_element": self.click_element, "wait_for": self.wait_for}.get(name)
         if method is None:
             raise ValueError(f"unknown tool {name!r}")
         return method(shot, **args)

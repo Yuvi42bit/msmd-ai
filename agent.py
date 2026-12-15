@@ -45,12 +45,16 @@ SETTLE_SECONDS = 0.5          # let the screen update after actions before the n
 MAX_STEPS_PER_MESSAGE = 60    # pause and check in after this many model turns without a user message
 MAX_API_FAILURES = 3
 
+# One connection pool for every request, so each step reuses the open
+# connection to OpenRouter instead of opening a new secure connection first.
+_http = requests.Session()
+
 
 def call_openrouter(messages, on_delta=None, cancel=None):
     """Stream one answer from the model. on_delta(kind, text) gets each piece
     of thinking ("reasoning") and reply ("text") as it arrives. Setting the
     `cancel` Event stops reading. Returns {"content": str, "tool_calls": [...]}."""
-    response = requests.post(
+    response = _http.post(
         OPENROUTER_URL + "/chat/completions",
         headers=auth_headers(),
         json={
@@ -101,7 +105,7 @@ def call_openrouter(messages, on_delta=None, cancel=None):
 
 def summarize_openrouter(history):
     """A very short summary of `history` (plain text) from SUMMARY_MODEL."""
-    response = requests.post(
+    response = _http.post(
         OPENROUTER_URL + "/chat/completions",
         headers=auth_headers(),
         json={
@@ -138,6 +142,8 @@ class Agent:
 
         self.messages = [{"role": "system", "content": SYSTEM_PROMPT}]
         self._compacted_upto = 1            # messages before this index are already compacted
+        self._summary_job = None            # the summary being written in the background
+        self._generation = 0                # bumped on /clear, so a late summary is ignored
         self.busy = False                   # working on a task (vs. waiting for the user)
         self.steps_since_user = 0
         self.state = "idle"                 # idle / thinking / acting / replanning / error
@@ -221,6 +227,8 @@ class Agent:
                     self._clear_requested.clear()
                     self.messages = self.messages[:1]
                     self._compacted_upto = 1
+                    self._summary_job = None
+                    self._generation += 1
                     self.busy = False
                     self.release_held("the conversation was cleared")
                     self._set_state("idle")
@@ -247,6 +255,7 @@ class Agent:
         if new_texts:
             self.busy = True
             self.steps_since_user = 0
+        self._prepare_history()
 
         shot = self.capture()
         content = [{"type": "text", "text": "User: " + t} for t in new_texts]
@@ -267,7 +276,6 @@ class Agent:
         })
         self.messages.append({"role": "user", "content": content})
         self._drop_old_screenshots()
-        self._compact_old_steps()
 
         self._set_state("thinking")
         message = self._ask_model(new_texts)
@@ -300,13 +308,24 @@ class Agent:
         self._set_state("acting")
 
         self._run_tool_calls(tool_calls, shot)
+        settled_at = time.time() + SETTLE_SECONDS
         self.steps_since_user += 1
         if self.steps_since_user >= MAX_STEPS_PER_MESSAGE:
             self.manual_pause.set()
             self.steps_since_user = 0
             self.notice(f"[paused after {MAX_STEPS_PER_MESSAGE} steps: press Shift+P to "
                         f"let it keep going, or type a message]")
-        time.sleep(SETTLE_SECONDS)
+        # While the screen settles, get the history ready, so the next step
+        # only has to take the screenshot and send it.
+        self._prepare_history()
+        time.sleep(max(0.0, settled_at - time.time()))
+
+    def _prepare_history(self):
+        """Work for the next request that doesn't need the new screenshot: put
+        in a finished summary of old steps and start the next one if due. The
+        summary is written in the background, so no step waits for it."""
+        self._apply_summary()
+        self._start_summary()
 
     def _call_interruptibly(self):
         """Call the model in a helper thread so a new user message (or quitting)
@@ -361,6 +380,7 @@ class Agent:
         """Run each call and add one tool message per call (the API requires an
         answer for every tool_call_id, even the ones we skip)."""
         interrupted = None
+        failed = None   # set when an action fails: the ones planned after it would go wrong
         for call in tool_calls:
             name = call.get("function", {}).get("name", "")
             raw_args = call.get("function", {}).get("arguments") or "{}"
@@ -375,6 +395,8 @@ class Agent:
 
             if interrupted:
                 result = f"Not run: {interrupted}. Look at the new screenshot before acting again."
+            elif failed:
+                result = f"Not run: an earlier action this turn failed ({failed}). Look at the new screenshot and plan again."
             else:
                 try:
                     args = json.loads(raw_args)
@@ -386,6 +408,7 @@ class Agent:
                     result = f"Error: {e}"
                 if result.startswith("Error"):
                     self.notice(f"     {result}")
+                    failed = name
 
             self.messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": result})
 
@@ -428,11 +451,13 @@ class Agent:
                     for part in message["content"]
                 ]
 
-    def _compact_old_steps(self):
-        """Replace everything older than the newest KEEP_FULL_STEPS steps
-        (including the last summary) with one very short summary written by
-        the model. Done COMPACT_BATCH steps at a time. If the summary can't be
-        made, the old steps are shortened to a log instead."""
+    def _start_summary(self):
+        """Once there are more than KEEP_FULL_STEPS + COMPACT_BATCH steps, start
+        writing a very short summary of everything older than the newest
+        KEEP_FULL_STEPS (including the last summary) in a background thread.
+        _apply_summary() puts it in once it's ready."""
+        if self._summary_job is not None:
+            return
         start = self._compacted_upto
         turns = [i for i in range(start, len(self.messages))
                  if self.messages[i]["role"] == "user"]
@@ -440,16 +465,37 @@ class Agent:
             return
         end = turns[-KEEP_FULL_STEPS]  # a step boundary: tool calls stay with their results
         log = "\n".join(m["content"] for m in compact(self.messages[1:end]))
-        try:
-            summary = self.summarize(log)
-        except Exception as e:
-            self.notice(f"[couldn't summarize old steps ({e}); shortening them instead]")
+        job = {"start": start, "end": end, "generation": self._generation}
+
+        def work():
+            try:
+                job["summary"] = self.summarize(log)
+            except Exception as e:
+                job["error"] = e
+
+        job["thread"] = threading.Thread(target=work, daemon=True)
+        job["thread"].start()
+        self._summary_job = job
+
+    def _apply_summary(self):
+        """Swap the old steps for the finished summary. Messages are only
+        added at the end while it's written, so its indexes still hold. If the
+        summary failed, the old steps are shortened to a log instead."""
+        job = self._summary_job
+        if job is None or job["thread"].is_alive():
+            return
+        self._summary_job = None
+        if job["generation"] != self._generation:
+            return  # the conversation was cleared meanwhile
+        start, end = job["start"], job["end"]
+        if "error" in job:
+            self.notice(f"[couldn't summarize old steps ({job['error']}); shortening them instead]")
             compacted = compact(self.messages[start:end])
             self.messages[start:end] = compacted
             self._compacted_upto = start + len(compacted)
             return
         self.messages[1:end] = [{"role": "user",
-                                 "content": "(Summary of the conversation so far) " + summary}]
+                                 "content": "(Summary of the conversation so far) " + job["summary"]}]
         self._compacted_upto = 2
 
 

@@ -70,6 +70,11 @@ def describe_tool(name, args):
             return f"scrolling at ({args.get('x')}, {args.get('y')})"
         if name == "wait":
             return f"waiting {args.get('ms')} ms"
+        if name == "click_element":
+            action = args.get("action", "click").replace("_", " ")
+            return f'{action} "{args.get("name", "")[:40]}"'
+        if name == "wait_for":
+            return f'waiting for "{args.get("name", "")[:40]}"'
     except Exception:
         pass
     return name

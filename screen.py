@@ -79,6 +79,12 @@ class Screenshot:
         sy = min(max(sy, self.top), self.top + self.screen_height - 1)
         return sx, sy
 
+    def from_screen(self, sx, sy):
+        """Real screen pixel -> screenshot pixel (the reverse of to_screen)."""
+        x = int((sx - self.left) * self.width / self.screen_width)
+        y = int((sy - self.top) * self.height / self.screen_height)
+        return x, y
+
 
 def capture():
     """Screenshot the whole main monitor and shrink it to MAX_WIDTH, with the

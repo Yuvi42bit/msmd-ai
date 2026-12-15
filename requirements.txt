@@ -5,3 +5,4 @@ pynput
 python-dotenv
 sounddevice
 numpy
+comtypes
