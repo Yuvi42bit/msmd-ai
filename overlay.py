@@ -4,8 +4,9 @@ you're dictating, typing or have it paused.
 
 You see it, the AI doesn't: the window is excluded from screen capture
 (Windows 10 version 2004 or later), so it never shows up in the bot's
-screenshots. Drag it to move it, drag the corner grip to resize it, and
-double-click it to put it back. While the bot is working, clicks go straight
+screenshots. Drag it to move it and double-click it to put it back. Drag the
+corner grip to resize it, like a text box: the text rewraps to the new width,
+and everything shrinks only if it still wouldn't fit, so nothing gets cut off. While the bot is working, clicks go straight
 through it, so it never blocks the bot's clicks.
 """
 
@@ -22,6 +23,7 @@ OPACITY = 0.93
 MAX_REASONING_CHARS = 260   # show the tail of long text so it stays small
 MAX_REPLY_CHARS = 700
 MIN_WIDTH, MIN_HEIGHT = 260, 40   # smallest size you can drag it to (at 100% scaling)
+MIN_ZOOM = 0.3              # how far the text and monkey shrink to fit a small pop-up
 COLLAPSE_AFTER = 45         # seconds idle before the reply is tucked away
 
 BG = "#1f1f1f"
@@ -188,10 +190,17 @@ class Overlay:
         root.configure(bg=BG)
         scale = root.winfo_fpixels("1i") / 96.0
         width = int(WIDTH * scale)
-        pad = int(12 * scale)
-        wrap = width - 2 * pad
 
-        frame = tk.Frame(root, bg=BG, padx=pad, pady=int(8 * scale))
+        # Every size below is multiplied by the zoom, which is 1 at the default
+        # size and shrinks when you make the pop-up too small for its text.
+        fonts = {
+            "dot": (tkfont.Font(family="Segoe UI", size=11), 11),
+            "status": (tkfont.Font(family="Segoe UI Semibold", size=10), 10),
+            "thinking": (tkfont.Font(family="Segoe UI", size=9, slant="italic"), 9),
+            "reply": (tkfont.Font(family="Segoe UI", size=10), 10),
+        }
+
+        frame = tk.Frame(root, bg=BG)
         frame.pack(fill="both", expand=True)
         header = tk.Frame(frame, bg=BG)
         header.pack(fill="x")
@@ -200,15 +209,15 @@ class Overlay:
                                   width=mascot.WIDTH * pixel, height=mascot.HEIGHT * pixel)
         monkey_canvas.pack(side="left")
         monkey = mascot.Mascot(root, monkey_canvas, pixel)
-        dot = tk.Label(header, text="●", bg=BG, fg=COLORS["idle"], font=("Segoe UI", 11))
+        dot = tk.Label(header, text="●", bg=BG, fg=COLORS["idle"], font=fonts["dot"][0])
         dot.pack(side="left")
-        status = tk.Label(header, text="", bg=BG, fg=FG, font=("Segoe UI Semibold", 10), anchor="w")
-        status.pack(side="left", padx=(int(6 * scale), 0))
-        italic = tkfont.Font(family="Segoe UI", size=9, slant="italic")
-        thinking = tk.Label(frame, text="", bg=BG, fg=DIM, font=italic, justify="left",
-                            anchor="w", wraplength=wrap)
-        reply = tk.Label(frame, text="", bg=BG, fg=FG, font=("Segoe UI", 10), justify="left",
-                         anchor="w", wraplength=wrap)
+        status = tk.Label(header, text="", bg=BG, fg=FG, font=fonts["status"][0],
+                          justify="left", anchor="w")
+        status.pack(side="left")
+        thinking = tk.Label(frame, text="", bg=BG, fg=DIM, font=fonts["thinking"][0],
+                            justify="left", anchor="w")
+        reply = tk.Label(frame, text="", bg=BG, fg=FG, font=fonts["reply"][0],
+                         justify="left", anchor="w")
 
         grip = tk.Label(root, text="\u25e2", bg=BG, fg=DIM, font=("Segoe UI", 8),
                         cursor="size_nw_se")
@@ -224,12 +233,60 @@ class Overlay:
         # centered at the top, as tall as its text).
         user = {"pos": None, "size": None, "drag": None, "through": None}
 
-        def place():
-            w = user["size"][0] if user["size"] else width
+        laid_out = {"font_px": {}, "pixel": pixel}
+
+        def lay_out(zoom, w):
+            """Sizes everything for this zoom, wraps the text to width w and
+            returns the height it all needs. Tk works out a label's size as soon
+            as it's configured, so this measures without drawing anything."""
+            for name, (font, points) in fonts.items():
+                px = max(5, round(points * scale * 96 / 72 * zoom))
+                if laid_out["font_px"].get(name) != px:
+                    laid_out["font_px"][name] = px
+                    font.configure(size=-px)   # negative: pixels, for smooth steps
+            padx, pady = round(12 * scale * zoom), round(8 * scale * zoom)
+            gap = round(4 * scale * zoom)
+            laid_out["pixel"] = max(1, round(3 * scale * zoom))
+            monkey_size = mascot.WIDTH * laid_out["pixel"], mascot.HEIGHT * laid_out["pixel"]
+            frame.configure(padx=padx, pady=pady)
+            inner = max(20, w - 2 * padx)
+            status_gap = round(6 * scale * zoom)
+            status.pack_configure(padx=(status_gap, 0))
+            status.configure(wraplength=max(
+                20, inner - monkey_size[0] - dot.winfo_reqwidth() - status_gap))
+            height = 2 * pady + max(monkey_size[1], dot.winfo_reqheight(),
+                                    status.winfo_reqheight())
             for label in (thinking, reply):
-                label.configure(wraplength=max(50, w - 2 * pad))
-            root.update_idletasks()
-            h = user["size"][1] if user["size"] else frame.winfo_reqheight()
+                label.configure(wraplength=inner)
+                if label.winfo_manager():
+                    label.pack_configure(pady=(gap, 0))
+                    height += gap + label.winfo_reqheight()
+            return height
+
+        def fit(w, h):
+            """The biggest zoom at which everything fits in w x h: the text
+            rewraps to the width first and only shrinks if it still won't fit.
+            Wider than the default lets it grow."""
+            most = max(1.0, w / width)
+            if lay_out(most, w) <= h:
+                return most
+            low, high = MIN_ZOOM, most
+            for _ in range(10):
+                mid = (low + high) / 2
+                if lay_out(mid, w) <= h:
+                    low = mid
+                else:
+                    high = mid
+            return low
+
+        def place():
+            if user["size"]:
+                w, h = user["size"]
+                lay_out(fit(w, h), w)
+            else:
+                w = width
+                h = lay_out(1.0, w)
+            monkey.set_pixel(laid_out["pixel"])
             x, y = user["pos"] or ((root.winfo_screenwidth() - w) // 2, TOP_MARGIN)
             root.geometry(f"{w}x{h}+{x}+{y}")
 
