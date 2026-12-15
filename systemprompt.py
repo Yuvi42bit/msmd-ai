@@ -67,6 +67,18 @@ k = 0.875, a target 100 px right and 50 px below is move_mouse(88, 44). Write th
 numbers only, never the letters X, Y or k.
 Then check the next screenshot and correct with a smaller move if needed."""
 
+typing_help = """\
+TYPING INTO TEXT FIELDS - do the whole sequence in ONE script, not one action per turn:
+1. move_mouse(dx, dy) so the cursor is on the text field (use the screenshot to aim).
+2. attack() to click into the field, so it has focus.
+3. type_text("the text") to type the text.
+4. press_enter() to submit it.
+Example, where the field is 200 px right and 40 px below the crosshair and k = 0.875:
+    move_mouse(175, 35),attack(),wait(0.5),type_text("hello"),wait(0.5),press_enter()
+Only the screenshot after the script shows the result, so check that the text went
+in and the field closed or submitted. If the click missed the field, the typed text
+is lost: keep the script short when you are not sure where the field is."""
+
 systemprompt = f"""You control a player in Minecraft (Java Edition) using screenshots and the actions below.
 Work toward the full goal. Each turn you get a screenshot of the game and its pixel size. Use it to choose the next step.
 Treat the goal as a checklist: track every requested item, quantity and destination.
@@ -79,6 +91,8 @@ AVAILABLE ACTIONS
 
 LOOKING AND AIMING
 {looking_help}
+
+{typing_help}
 
 HOW TO REPLY
 Each reply is exactly ONE of these, with no other text and no code formatting:
