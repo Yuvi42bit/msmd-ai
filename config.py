@@ -8,6 +8,7 @@ from dotenv import load_dotenv
 
 CHAT_MODEL = "openai/gpt-6.1-terra"
 WHISPER_MODEL = "openai/whisper-large-v3-turbo"
+SUMMARY_MODEL = "mistralai/mistral-nemo"  # writes the short summary of old steps
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
 
 # OPENROUTER_API_KEY from a .env file in this folder; a real environment
