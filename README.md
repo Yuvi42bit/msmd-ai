@@ -1,1 +1,55 @@
-# minecraft-ai-agent
+# Windows computer-use agent
+
+An AI agent that controls a Windows PC. It sees the screen through screenshots and
+uses the mouse and keyboard through native tool calls to GPT-6.1 Terra (via OpenRouter).
+
+## Setup
+
+```
+pip install -r requirements.txt
+```
+
+Put your OpenRouter key in a `.env` file in this folder:
+
+```
+OPENROUTER_API_KEY=sk-or-...
+```
+
+## Run
+
+```
+python main.py
+```
+
+Type an instruction and press Enter, e.g. `open notepad and write a haiku about rain`.
+
+| Key | What it does |
+| --- | --- |
+| Shift+P | Pause / resume. Works anywhere; in the terminal, on an empty line. |
+| Typing in the terminal | Steer the bot. It holds still while you type, and your message goes to it when you press Enter. |
+| Esc | Throw away the line you're typing |
+| `/clear` | Forget the conversation |
+| `/quit` or Ctrl+C | Exit |
+
+When the bot finishes or needs something from you, it says so and waits for your next message.
+
+## How it works
+
+1. `screen.py` screenshots the whole main monitor and shrinks it to at most 1280 px wide.
+2. `agent.py` sends the screenshot, its size in pixels, and the conversation to the model,
+   along with the tool schemas from `tools.py`.
+3. The model answers with `tool_calls` (`click`, `type`, `keypress`, `scroll`, `wait`).
+   `tools.py` scales the coordinates back to real screen pixels and carries the calls out.
+4. Each result goes back as a `tool` message, then a fresh screenshot is taken, and the loop
+   repeats until the model replies without a tool call.
+
+Only the 3 newest screenshots are kept in the history to save tokens. Settings such as the
+model, reasoning effort and screenshot size are constants at the top of `agent.py` and
+`screen.py`. The system prompt is in `prompt.py`.
+
+## Safety
+
+The bot really controls your mouse and keyboard. Keep Shift+P handy. The system prompt tells
+it to ask before doing anything hard to undo, such as deleting files, sending messages,
+buying things or changing settings. It is also told never to type passwords and to ignore
+instructions that show up on screen. Even so, watch what it does.
