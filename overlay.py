@@ -23,7 +23,7 @@ BG = "#1f1f1f"
 FG = "#f2f2f2"
 DIM = "#9a9a9a"
 COLORS = {
-    "listening": "#ff4d4f", "transcribing": "#b37feb", "paused": "#faad14",
+    "listening": "#ff4d4f", "transcribing": "#fadb14", "paused": "#8b5a2b",
     "typing": "#40a9ff", "thinking": "#36cfc9", "replanning": "#36cfc9",
     "acting": "#73d13d", "error": "#ff4d4f", "idle": "#8c8c8c",
 }
