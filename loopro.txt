@@ -1,0 +1,3 @@
+Here is the latest screenshot. What should the bot do next to reach its goal?
+If what you need is not on screen, look around briefly (at most one circle); if you still don't see it, travel in one direction until you do. Aim with move_mouse so the crosshair (screen center) is on your target before mining or placing.
+Reply with one action or a script (several actions on one line separated by commas, e.g. mine(),wait(3),stop()), OR a plan starting with "plan:" if you are starting a new task or subtask, OR break if the whole goal is done.
