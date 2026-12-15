@@ -27,7 +27,7 @@ except ImportError:
 
 MODEL = "openai/whisper-large-v3-turbo"
 TRANSCRIBE_URL = "https://openrouter.ai/api/v1/audio/transcriptions"
-LANGUAGE = None          # e.g. "en" to skip language detection; None = automatic
+LANGUAGE = "en"          # skips language detection; None = automatic
 
 SAMPLE_RATE = 16_000     # what Whisper uses internally
 PREROLL_SECONDS = 0.3    # audio kept from just before Shift went down, so the first word isn't cut
