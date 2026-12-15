@@ -8,6 +8,7 @@ All coordinates the model uses are pixels in the (shrunken) screenshot it was
 shown. Computer.run() converts them to real screen pixels.
 """
 
+import threading
 import time
 
 
@@ -69,6 +70,34 @@ TOOLS = [
               "description": "Keys to press together, modifiers first."},
     ),
     tool(
+        "hold",
+        "Press a keyboard key or a mouse button and keep it down until you call "
+        "release. For things that need a key held over time, e.g. holding 'w' to walk "
+        "forward in a game, or Shift while clicking several items. Give key or button, "
+        "not both. For a mouse button, x and y (screenshot pixels) move the mouse there "
+        "first; null leaves it where it is. Everything still held is released "
+        "automatically when you finish the task or the user pauses, types or talks. "
+        "Use keypress for ordinary shortcuts and click with action='drag' for simple drags.",
+        key={"type": ["string", "null"],
+             "description": "Key to hold (same names as keypress), or null."},
+        button={"type": ["string", "null"], "enum": ["left", "right", "middle", None],
+                "description": "Mouse button to hold, or null."},
+        x={"type": ["integer", "null"], "description": "Move the mouse here first (x), or null."},
+        y={"type": ["integer", "null"], "description": "Move the mouse here first (y), or null."},
+    ),
+    tool(
+        "release",
+        "Let go of a key or mouse button held with hold. key and button both null "
+        "releases everything held. For a mouse button, x and y move the mouse there "
+        "before releasing (so hold + release at another point drags); null leaves it "
+        "where it is.",
+        key={"type": ["string", "null"], "description": "Key to release, or null."},
+        button={"type": ["string", "null"], "enum": ["left", "right", "middle", None],
+                "description": "Mouse button to release, or null."},
+        x={"type": ["integer", "null"]},
+        y={"type": ["integer", "null"]},
+    ),
+    tool(
         "scroll",
         "Scroll with the mouse wheel while the mouse is over (x, y) (screenshot pixels). "
         "Deltas are wheel notches: positive delta_y scrolls down, negative scrolls up; "
@@ -107,6 +136,8 @@ class Computer:
         self.mouse = MouseController()
         self.keyboard = KeyboardController()
         self.buttons = {"left": Button.left, "right": Button.right, "middle": Button.middle}
+        self.held = {}  # what hold() pressed: label -> ("key" | "button", pynput object)
+        self._held_lock = threading.Lock()
         # The names listed in the keypress description, plus a few common spellings.
         self.keys = {
             "enter": Key.enter, "return": Key.enter,
@@ -201,6 +232,55 @@ class Computer:
                 self.keyboard.release(key)
         return "pressed " + "+".join(keys)
 
+    def _hold_target(self, key, button):
+        """(label, kind, pynput object) for hold/release's key or button."""
+        if (key is None) == (button is None):
+            raise ValueError("give either key or button")
+        if key is not None:
+            return f"key {key}", "key", self._key(key)
+        btn = self.buttons.get(button)
+        if btn is None:
+            raise ValueError("button must be left, right or middle")
+        return f"{button} mouse button", "button", btn
+
+    def _move_for_button(self, shot, kind, x, y):
+        if kind == "button" and (x is not None or y is not None):
+            self.mouse.position = self._point(shot, x, y)
+            time.sleep(0.05)
+
+    def hold(self, shot, key=None, button=None, x=None, y=None):
+        label, kind, target = self._hold_target(key, button)
+        with self._held_lock:
+            if label in self.held:
+                return f"{label} is already held"
+            self._move_for_button(shot, kind, x, y)
+            (self.keyboard if kind == "key" else self.mouse).press(target)
+            self.held[label] = (kind, target)
+        return f"holding {label}"
+
+    def release(self, shot, key=None, button=None, x=None, y=None):
+        if key is None and button is None:
+            released = self.release_all()
+            return "released " + ", ".join(released) if released else "nothing was held"
+        label, kind, target = self._hold_target(key, button)
+        with self._held_lock:
+            self._move_for_button(shot, kind, x, y)
+            if self.held.pop(label, None) is None:
+                return f"{label} wasn't held"
+            (self.keyboard if kind == "key" else self.mouse).release(target)
+        return f"released {label}"
+
+    def release_all(self):
+        """Let go of everything hold() pressed. Returns their labels."""
+        with self._held_lock:
+            held, self.held = self.held, {}
+            for kind, target in held.values():
+                try:
+                    (self.keyboard if kind == "key" else self.mouse).release(target)
+                except Exception:
+                    pass
+        return list(held)
+
     def scroll(self, shot, x, y, delta_x, delta_y):
         clamp = lambda v: max(-MAX_SCROLL_NOTCHES, min(MAX_SCROLL_NOTCHES, int(v)))
         delta_x, delta_y = clamp(delta_x), clamp(delta_y)
@@ -213,7 +293,8 @@ class Computer:
     def run(self, name, args, shot):
         """Run one tool call. Returns a short result string for the model."""
         method = {"click": self.click, "type": self.type,
-                  "keypress": self.keypress, "scroll": self.scroll}.get(name)
+                  "keypress": self.keypress, "scroll": self.scroll,
+                  "hold": self.hold, "release": self.release}.get(name)
         if method is None:
             raise ValueError(f"unknown tool {name!r}")
         return method(shot, **args)

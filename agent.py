@@ -101,6 +101,7 @@ class Agent:
         self.stopped = threading.Event()
         self.acting = threading.Event()     # set while the bot is pressing keys (type / keypress)
         self._clear_requested = threading.Event()
+        self._released_note = ""            # told to the model on its next step
 
         self.messages = [{"role": "system", "content": SYSTEM_PROMPT}]
         self.busy = False                   # working on a task (vs. waiting for the user)
@@ -159,15 +160,37 @@ class Agent:
             return "the user paused you"
         return None
 
+    # --- keys and buttons held with the hold tool ---
+    def held(self):
+        return list(getattr(self.computer, "held", {}))
+
+    def release_held(self, why):
+        """Let go of everything the bot is holding, so nothing stays stuck down
+        while the user has control."""
+        release_all = getattr(self.computer, "release_all", None)
+        released = release_all() if release_all else []
+        if released:
+            self.notice(f"[released {', '.join(released)}: {why}]")
+            self._released_note = f" Released automatically ({why}): {', '.join(released)}."
+
     # --- the loop ---
     def run(self):
+        try:
+            self._run()
+        finally:
+            self.release_held("the agent stopped")
+
+    def _run(self):
         while not self.stopped.is_set():
             try:
                 if self._clear_requested.is_set():
                     self._clear_requested.clear()
                     self.messages = self.messages[:1]
                     self.busy = False
+                    self.release_held("the conversation was cleared")
                     self._set_state("idle")
+                if self.paused and self.held():
+                    self.release_held("the user took over")
                 if self.paused or (not self.busy and self.inbox.empty()):
                     time.sleep(0.05)
                     continue
@@ -197,6 +220,11 @@ class Agent:
             info += f" Mouse cursor at ({shot.cursor[0]}, {shot.cursor[1]})."
         else:
             info += " Mouse cursor hidden."
+        held = self.held()
+        if held:
+            info += f" You are holding: {', '.join(held)}."
+        info += self._released_note
+        self._released_note = ""
         content.append({"type": "text", "text": info})
         content.append({
             "type": "image_url",
@@ -228,6 +256,8 @@ class Agent:
         self.emit("done", text=text, tools=len(tool_calls))
         if not tool_calls:
             self.busy = False
+            self.release_held("the task is done")
+            self._released_note = ""
             self._set_state("idle")
             return
 
@@ -334,7 +364,7 @@ class Agent:
             return f"Waited {ms} ms."
         # Only keyboard tools send keys; while they run, keys that land in the
         # terminal are the bot's, not the user's.
-        sends_keys = name in ("type", "keypress")
+        sends_keys = name in ("type", "keypress", "hold", "release")
         if sends_keys:
             self.acting.set()
         try:

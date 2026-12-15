@@ -16,6 +16,8 @@
    - `click`: click, double-click or drag at (x, y)
    - `type`: type a whole string; a newline presses Enter
    - `keypress`: press a key or combination, e.g. `["Control", "c"]`
+   - `hold` / `release`: keep a key or mouse button down across steps (e.g. `w` in a game), then
+     let go. Anything still held is released when the task ends or you pause, type or talk.
    - `scroll`: scroll at (x, y) by wheel notches
    - `wait`: pause up to 10 seconds while something loads
 4. **Memory:** only the 3 newest screenshots are kept in the conversation.
@@ -26,12 +28,15 @@
   the bot re-plans straight away. Long typing and waits also stop partway.
 - **Hold Shift (voice):** hold Shift on its own and speak. The bot won't run its next actions
   while you hold Shift. Holding Shift for less than 0.35 seconds counts as a tap and is ignored.
-  When you release, the recording goes to Whisper Large v3 Turbo (via OpenRouter), and the text
-  is sent to the bot as your message.
+  While you talk, the pop-up shows what's been heard so far (the audio is re-sent to Whisper
+  about once a second). When you release, the recording goes to Whisper Large v3 Turbo (via
+  OpenRouter), and the text is sent to the bot as your message.
 - **Shift+P:** starts or pauses the bot. Plain P just types a letter.
 - **Typing:** while paused, you can type instructions. They're queued and run when you resume.
 - **Pop-up:** a bar at the top of the screen shows the bot's thinking, replies and status. It is
-  excluded from the AI's screenshots and lets clicks through.
+  excluded from the AI's screenshots. Drag it to move it, drag its bottom-right corner to resize
+  it, double-click it to reset. While the bot is working it lets clicks through, so it never
+  blocks the bot.
 
 ## Setup
 
@@ -109,7 +114,7 @@ You can send a message at any time, and the bot reacts right away, whatever it's
 1. `screen.py` screenshots the whole main monitor and shrinks it to at most 1280 px wide.
 2. `agent.py` sends the screenshot, its size in pixels, and the conversation to the model,
    along with the tool schemas from `tools.py`.
-3. The model answers with `tool_calls` (`click`, `type`, `keypress`, `scroll`, `wait`).
+3. The model answers with `tool_calls` (`click`, `type`, `keypress`, `hold`, `release`, `scroll`, `wait`).
    `tools.py` scales the coordinates back to real screen pixels and carries the calls out.
 4. Each result goes back as a `tool` message, then a fresh screenshot is taken, and the loop
    repeats until the model replies without a tool call.
