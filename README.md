@@ -25,6 +25,7 @@ Type an instruction and press Enter, e.g. `open notepad and write a haiku about 
 
 | Key | What it does |
 | --- | --- |
+| Hold Shift | Talk to the bot. Hold Shift on its own, speak, then release. Whisper Large v3 Turbo turns it into text and sends it to the bot. |
 | Shift+P | Pause / resume. Works anywhere; in the terminal, on an empty line. |
 | Typing in the terminal | Steer the bot. It holds still while you type, and your message goes to it when you press Enter. |
 | Esc | Throw away the line you're typing |
@@ -32,6 +33,15 @@ Type an instruction and press Enter, e.g. `open notepad and write a haiku about 
 | `/quit` or Ctrl+C | Exit |
 
 When the bot finishes or needs something from you, it says so and waits for your next message.
+
+### Voice
+
+Hold Shift on its own and talk. The bot holds still while you speak, and what you said is sent to
+it as soon as you release Shift. Typing a capital letter, pressing Shift+P or Shift-clicking
+cancels it, so normal typing isn't affected. Quick taps and silence are ignored and never
+sent. Run `python dictate.py` to try the microphone on its own. The microphone stays open
+while the bot runs, so Windows shows the mic-in-use icon, but audio is only kept and sent while
+you hold Shift.
 
 ### Steering
 

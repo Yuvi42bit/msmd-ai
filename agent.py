@@ -73,6 +73,7 @@ class Agent:
         self.inbox = queue.Queue()          # user messages not yet shown to the model
         self.manual_pause = threading.Event()   # Shift+P
         self.typing_pause = threading.Event()   # the user is typing a message
+        self.voice_pause = threading.Event()    # the user is holding Shift to dictate
         self.stopped = threading.Event()
         self.acting = threading.Event()     # set while the bot is pressing keys (type / keypress)
         self._clear_requested = threading.Event()
@@ -93,8 +94,13 @@ class Agent:
         self.stopped.set()
 
     @property
+    def holding(self):
+        """The user is typing or talking: hold still until they finish."""
+        return self.typing_pause.is_set() or self.voice_pause.is_set()
+
+    @property
     def paused(self):
-        return self.manual_pause.is_set() or self.typing_pause.is_set()
+        return self.manual_pause.is_set() or self.holding
 
     # --- the loop ---
     def run(self):
@@ -229,10 +235,10 @@ class Agent:
             raw_args = call.get("function", {}).get("arguments") or "{}"
 
             if interrupted is None:
-                # While the user is typing, hold still rather than give up: if
-                # they press Esc, carry on; if they send a message, skip the rest.
-                while (self.typing_pause.is_set() and not self.manual_pause.is_set()
-                       and not self.stopped.is_set()):
+                # While the user is typing or talking, hold still rather than
+                # give up: if they cancel, carry on; if they send a message,
+                # skip the rest.
+                while self.holding and not self.manual_pause.is_set() and not self.stopped.is_set():
                     time.sleep(0.05)
                 interrupted = self._interrupt_reason()
 
@@ -264,7 +270,8 @@ class Agent:
     def should_stop_action(self):
         """For long actions (typing a long text): stop partway if the user
         sends a message, pauses, or quits."""
-        return self.stopped.is_set() or self.manual_pause.is_set() or not self.inbox.empty()
+        return (self.stopped.is_set() or self.manual_pause.is_set()
+                or self.voice_pause.is_set() or not self.inbox.empty())
 
     def _run_one(self, name, args, shot):
         if name == "wait":

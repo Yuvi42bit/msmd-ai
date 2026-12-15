@@ -3,13 +3,14 @@
 Type an instruction and press Enter. The bot works on it and you can keep
 typing to steer it at any time.
 
+  Hold Shift   talk to the bot: hold Shift on its own, speak, release
   Shift+P      pause / resume (anywhere; in this terminal, on an empty line)
   Esc          throw away the line you're typing
   /clear       forget the conversation and start fresh
   /quit        exit (or Ctrl+C)
 
-While you're typing a message the bot holds still, so it can't click away
-from this window mid-sentence. Press Enter and it carries on.
+While you're typing or talking the bot holds still, so it can't click away
+from this window mid-sentence. When you finish, it reads your message.
 """
 
 import sys
@@ -192,6 +193,46 @@ def start_hotkey(console):
     return listener
 
 
+def start_dictation(console):
+    """Hold Shift to talk to the bot. Returns None if there's no mic or the
+    audio packages aren't installed."""
+    try:
+        from dictate import ShiftDictation
+    except ImportError as e:
+        print(f"Voice input off ({e}). Install it with: pip install sounddevice numpy")
+        return None
+
+    agent = console.agent
+    state = {"listening": False, "heard": False}
+
+    def on_listening():
+        state.update(listening=True, heard=False)
+        console.log("[listening... release Shift to send]")
+
+    def on_text(text):
+        state["heard"] = True
+        console.log(f"You (voice): {text}")
+        console.submit(text)
+
+    def on_done():
+        agent.voice_pause.clear()  # after on_text, so the message is already queued
+        if state["listening"] and not state["heard"]:
+            console.log("[nothing sent]")
+        state["listening"] = False
+
+    try:
+        return ShiftDictation(
+            on_text=on_text,
+            on_press=agent.voice_pause.set,      # hold still while Shift is down
+            on_listening=on_listening,
+            on_error=lambda e: console.log(f"[dictation error] {e}"),
+            on_done=on_done,
+        ).start()
+    except Exception as e:  # e.g. no microphone
+        print(f"Voice input off: {e}")
+        return None
+
+
 def main():
     windows = sys.platform == "win32"
     if not windows:
@@ -204,9 +245,10 @@ def main():
     threading.Thread(target=agent.run, daemon=True).start()
     if windows:
         start_hotkey(console)
+        start_dictation(console)
 
     print(f"Computer-use bot ({MODEL}). Type an instruction and press Enter.")
-    print("Shift+P pauses/resumes. Type any time to steer. /help for more.\n")
+    print("Hold Shift to talk, or type. Shift+P pauses/resumes. /help for more.\n")
     try:
         console.read_windows() if windows else console.read_plain()
     except KeyboardInterrupt:
