@@ -105,7 +105,7 @@ class Console:
                 continue
             ch = msvcrt.getwch()
             if self.agent.acting.is_set():
-                continue  # the bot is typing; don't treat that as the user's input
+                continue  # the bot is pressing keys; don't treat them as the user's
             if ch in ("\x00", "\xe0"):   # arrows, F-keys, etc.: ignore
                 msvcrt.getwch()
                 continue

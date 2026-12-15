@@ -74,7 +74,7 @@ class Agent:
         self.manual_pause = threading.Event()   # Shift+P
         self.typing_pause = threading.Event()   # the user is typing a message
         self.stopped = threading.Event()
-        self.acting = threading.Event()     # set while we are moving the mouse / typing
+        self.acting = threading.Event()     # set while the bot is pressing keys (type / keypress)
         self._clear_requested = threading.Event()
 
         self.messages = [{"role": "system", "content": SYSTEM_PROMPT}]
@@ -144,6 +144,14 @@ class Agent:
         message = self._ask_model(new_texts)
         if message is None:
             return
+        if message is _STEERED:
+            # A new message came in while the model was thinking: throw that
+            # answer away and ask again right away with the new message.
+            self.messages.pop()
+            for t in new_texts + self._drain_inbox():
+                self.inbox.put(t)
+            self.log("[got your message: re-planning]")
+            return
 
         text = (message.get("content") or "").strip()
         tool_calls = message.get("tool_calls") or []
@@ -170,11 +178,33 @@ class Agent:
                      f"let it keep going, or type a message]")
         time.sleep(SETTLE_SECONDS)
 
+    def _call_interruptibly(self):
+        """Call the model in a helper thread so a new user message (or quitting)
+        doesn't have to wait for a slow answer. Returns _STEERED if abandoned."""
+        result = {}
+        snapshot = list(self.messages)
+
+        def worker():
+            try:
+                result["message"] = self.call_model(snapshot)
+            except Exception as e:
+                result["error"] = e
+
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+        while thread.is_alive():
+            if self.stopped.is_set() or not self.inbox.empty():
+                return _STEERED  # the request finishes in the background and is ignored
+            thread.join(0.05)
+        if "error" in result:
+            raise result["error"]
+        return result["message"]
+
     def _ask_model(self, new_texts):
         failures = 0
         while not self.stopped.is_set():
             try:
-                return self.call_model(self.messages)
+                return self._call_interruptibly()
             except Exception as e:
                 failures += 1
                 self.log(f"[API error {failures}/{MAX_API_FAILURES}] {e}")
@@ -199,12 +229,12 @@ class Agent:
             raw_args = call.get("function", {}).get("arguments") or "{}"
 
             if interrupted is None:
-                if self.stopped.is_set():
-                    interrupted = "the agent was stopped"
-                elif self.paused:
-                    interrupted = "the user paused you"
-                elif not self.inbox.empty():
-                    interrupted = "the user sent a new message"
+                # While the user is typing, hold still rather than give up: if
+                # they press Esc, carry on; if they send a message, skip the rest.
+                while (self.typing_pause.is_set() and not self.manual_pause.is_set()
+                       and not self.stopped.is_set()):
+                    time.sleep(0.05)
+                interrupted = self._interrupt_reason()
 
             if interrupted:
                 result = f"Not run: {interrupted}. Look at the new screenshot before acting again."
@@ -222,20 +252,42 @@ class Agent:
 
             self.messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": result})
 
+    def _interrupt_reason(self):
+        if self.stopped.is_set():
+            return "the agent was stopped"
+        if not self.inbox.empty():
+            return "the user sent a new message"
+        if self.paused:
+            return "the user paused you"
+        return None
+
+    def should_stop_action(self):
+        """For long actions (typing a long text): stop partway if the user
+        sends a message, pauses, or quits."""
+        return self.stopped.is_set() or self.manual_pause.is_set() or not self.inbox.empty()
+
     def _run_one(self, name, args, shot):
         if name == "wait":
             ms = max(0, min(int(args.get("ms", 0)), MAX_WAIT_MS))
             end = time.time() + ms / 1000
-            while time.time() < end:  # stays responsive to Shift+P while waiting
+            while time.time() < end:  # stays responsive to Shift+P and new messages
                 if self.paused or self.stopped.is_set() or not self.inbox.empty():
                     return f"Waited {ms - int((end - time.time()) * 1000)} ms (interrupted)."
                 time.sleep(0.05)
             return f"Waited {ms} ms."
-        self.acting.set()
+        # Only keyboard tools send keys; while they run, keys that land in the
+        # terminal are the bot's, not the user's.
+        sends_keys = name in ("type", "keypress")
+        if sends_keys:
+            self.acting.set()
         try:
+            if hasattr(self.computer, "should_stop"):
+                self.computer.should_stop = self.should_stop_action
             return self.computer.run(name, args, shot)
         finally:
-            self.acting.clear()
+            if sends_keys:
+                time.sleep(0.05)  # let the last keys arrive before we listen again
+                self.acting.clear()
 
     def _drop_old_screenshots(self):
         """Replace all but the newest KEEP_SCREENSHOTS images with a note."""
@@ -253,6 +305,9 @@ class Agent:
                     else {"type": "text", "text": "(older screenshot removed)"}
                     for part in message["content"]
                 ]
+
+
+_STEERED = object()  # _ask_model's answer when a new user message cut it short
 
 
 def _short_args(args):

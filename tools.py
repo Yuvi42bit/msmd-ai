@@ -137,6 +137,7 @@ TOOLS = [
 MAX_WAIT_MS = 10_000
 MAX_SCROLL_NOTCHES = 30
 DRAG_STEPS = 20
+TYPE_CHUNK = 8
 
 
 def _normalize(name):
@@ -147,6 +148,8 @@ class Computer:
     """Carries out tool calls with the real mouse and keyboard (via pynput)."""
 
     def __init__(self):
+        # Set by the agent: returns True when a long action should stop early.
+        self.should_stop = lambda: False
         # Imported here so the rest of the agent can be loaded (and tested)
         # on machines without a desktop.
         from pynput.keyboard import Controller as KeyboardController, Key
@@ -236,7 +239,11 @@ class Computer:
 
     def type(self, shot, text):
         # pynput types each character as Unicode input and turns \n into Enter.
-        self.keyboard.type(text)
+        # Typed in small chunks so the user can cut a long text short.
+        for start in range(0, len(text), TYPE_CHUNK):
+            if self.should_stop():
+                return f"Stopped by the user after typing {start} of {len(text)} characters."
+            self.keyboard.type(text[start:start + TYPE_CHUNK])
         return f"typed {len(text)} characters"
 
     def keypress(self, shot, keys):

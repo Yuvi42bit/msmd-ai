@@ -33,6 +33,17 @@ Type an instruction and press Enter, e.g. `open notepad and write a haiku about 
 
 When the bot finishes or needs something from you, it says so and waits for your next message.
 
+### Steering
+
+You can send a message at any time, and the bot reacts right away, whatever it's doing:
+
+- **Thinking** (waiting for the model): the request is dropped and it re-plans with your message.
+- **About to act:** it holds still while you type. Enter skips its planned actions so it can
+  read your message. Esc lets it carry on.
+- **Typing a long text or waiting:** stops partway.
+- **Finished or idle:** your message starts a new task, with the earlier conversation remembered.
+- **Paused (Shift+P):** messages are queued and sent when you resume.
+
 ## How it works
 
 1. `screen.py` screenshots the whole main monitor and shrinks it to at most 1280 px wide.
