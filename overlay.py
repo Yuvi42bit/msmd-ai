@@ -341,7 +341,7 @@ class Overlay:
                 user["through"] = through
                 self._set_click_through(hwnd, user32, through)
 
-        def tick():
+        def refresh():
             while True:
                 try:
                     kind, data = self.events.get_nowait()
@@ -367,7 +367,16 @@ class Overlay:
                         label.pack_forget()
                 place()
             update_click_through()
-            root.after(50, tick)
+
+        def tick():
+            # Always schedule the next tick, even if this one fails: otherwise
+            # one error freezes the status on whatever it showed last.
+            try:
+                refresh()
+            except Exception:
+                shown["value"] = None   # redraw everything next time
+            finally:
+                root.after(50, tick)
 
         place()
         if user32.GetForegroundWindow() != focused_before:

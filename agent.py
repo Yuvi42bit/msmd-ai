@@ -261,6 +261,9 @@ class Agent:
         if new_texts:
             self.busy = True
             self.steps_since_user = 0
+        # Show "thinking" right away, not after the screenshot, so the pop-up
+        # never says idle while a step is starting.
+        self._set_state("thinking")
         self._prepare_history()
 
         shot = self.capture()
@@ -283,7 +286,6 @@ class Agent:
         self.messages.append({"role": "user", "content": content})
         self._drop_old_screenshots()
 
-        self._set_state("thinking")
         message = self._ask_model(new_texts)
         if message is None:
             self._set_state("error")
