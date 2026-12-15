@@ -6,7 +6,7 @@
 
 **Agentic loop**
 
-1. **Screenshot:** `mss` captures the whole screen and shrinks it to 1280 px wide (to save
+1. **Screenshot:** `mss` captures the whole screen and shrinks it to 1024 px wide (to save
    tokens). The image is sent with its size in pixels and the mouse cursor's position.
 2. **Model:** GPT-6.1 Terra (via OpenRouter) sees the system prompt, the recent conversation
    (your messages and its replies), and the newest screenshot. It replies with tool calls,
@@ -20,7 +20,8 @@
      let go. Anything still held is released when the task ends or you pause, type or talk.
    - `scroll`: scroll at (x, y) by wheel notches
    - `wait`: pause up to 10 seconds while something loads
-4. **Memory:** only the 3 newest screenshots are kept in the conversation.
+4. **Memory:** only the 3 newest screenshots are kept in the conversation. Steps older than the newest
+   6 are summarized by Mistral Nemo into a very short note (under 60 words), 10 steps at a time.
 
 **Human control**
 
@@ -111,7 +112,7 @@ You can send a message at any time, and the bot reacts right away, whatever it's
 
 ## How it works
 
-1. `screen.py` screenshots the whole main monitor and shrinks it to at most 1280 px wide.
+1. `screen.py` screenshots the whole main monitor and shrinks it to at most 1024 px wide.
 2. `agent.py` sends the screenshot, its size in pixels, and the conversation to the model,
    along with the tool schemas from `tools.py`.
 3. The model answers with `tool_calls` (`click`, `type`, `keypress`, `hold`, `release`, `scroll`, `wait`).

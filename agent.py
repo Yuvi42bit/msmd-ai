@@ -22,7 +22,7 @@ import time
 
 import requests
 
-from config import CHAT_MODEL, OPENROUTER_URL, auth_headers
+from config import CHAT_MODEL, OPENROUTER_URL, SUMMARY_MODEL, auth_headers
 from prompt import SYSTEM_PROMPT
 from tools import MAX_WAIT_MS, TOOLS
 
@@ -31,6 +31,16 @@ REASONING_SUMMARY = "auto"    # ask for a readable summary of the thinking (show
 REQUEST_TIMEOUT = 90
 
 KEEP_SCREENSHOTS = 3          # older screenshots are dropped from the history to save tokens
+KEEP_FULL_STEPS = 6           # the newest steps keep every detail; older ones are summarized
+COMPACT_BATCH = 10            # summarize this many steps at a time, so the start of the history
+                              # stays the same between requests (helps prompt caching)
+COMPACT_TEXT_CHARS = 300      # how much of each old reply / tool result the summarizer reads
+SUMMARY_PROMPT = (
+    "You compress the history of a session where an AI operates a Windows PC for a user. "
+    "Write a very short summary: at most 3 short sentences, under 60 words. Say what the "
+    "user asked for, what has been done, what is still open, and any detail needed later "
+    "(file names, paths, values, the user's preferences). Plain text, no lists."
+)
 SETTLE_SECONDS = 0.5          # let the screen update after actions before the next screenshot
 MAX_STEPS_PER_MESSAGE = 60    # pause and check in after this many model turns without a user message
 MAX_API_FAILURES = 3
@@ -89,11 +99,34 @@ def call_openrouter(messages, on_delta=None, cancel=None):
     return {"content": "".join(content), "tool_calls": [calls[i] for i in sorted(calls)]}
 
 
+def summarize_openrouter(history):
+    """A very short summary of `history` (plain text) from SUMMARY_MODEL."""
+    response = requests.post(
+        OPENROUTER_URL + "/chat/completions",
+        headers=auth_headers(),
+        json={
+            "model": SUMMARY_MODEL,
+            "messages": [{"role": "system", "content": SUMMARY_PROMPT},
+                         {"role": "user", "content": history}],
+            "max_tokens": 200,
+        },
+        timeout=REQUEST_TIMEOUT,
+    )
+    if response.status_code >= 400:
+        raise RuntimeError(f"HTTP {response.status_code}: {response.text[:300]}")
+    text = (response.json()["choices"][0]["message"].get("content") or "").strip()
+    if not text:
+        raise RuntimeError("empty summary")
+    return text
+
+
 class Agent:
-    def __init__(self, computer, capture, call_model=call_openrouter):
+    def __init__(self, computer, capture, call_model=call_openrouter,
+                 summarize=summarize_openrouter):
         self.computer = computer
         self.capture = capture
         self.call_model = call_model
+        self.summarize = summarize
 
         self.inbox = queue.Queue()          # user messages not yet shown to the model
         self.manual_pause = threading.Event()   # Shift+P
@@ -104,6 +137,7 @@ class Agent:
         self._released_note = ""            # told to the model on its next step
 
         self.messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+        self._compacted_upto = 1            # messages before this index are already compacted
         self.busy = False                   # working on a task (vs. waiting for the user)
         self.steps_since_user = 0
         self.state = "idle"                 # idle / thinking / acting / replanning / error
@@ -186,6 +220,7 @@ class Agent:
                 if self._clear_requested.is_set():
                     self._clear_requested.clear()
                     self.messages = self.messages[:1]
+                    self._compacted_upto = 1
                     self.busy = False
                     self.release_held("the conversation was cleared")
                     self._set_state("idle")
@@ -232,6 +267,7 @@ class Agent:
         })
         self.messages.append({"role": "user", "content": content})
         self._drop_old_screenshots()
+        self._compact_old_steps()
 
         self._set_state("thinking")
         message = self._ask_model(new_texts)
@@ -391,6 +427,72 @@ class Agent:
                     else {"type": "text", "text": "(older screenshot removed)"}
                     for part in message["content"]
                 ]
+
+    def _compact_old_steps(self):
+        """Replace everything older than the newest KEEP_FULL_STEPS steps
+        (including the last summary) with one very short summary written by
+        the model. Done COMPACT_BATCH steps at a time. If the summary can't be
+        made, the old steps are shortened to a log instead."""
+        start = self._compacted_upto
+        turns = [i for i in range(start, len(self.messages))
+                 if self.messages[i]["role"] == "user"]
+        if len(turns) <= KEEP_FULL_STEPS + COMPACT_BATCH:
+            return
+        end = turns[-KEEP_FULL_STEPS]  # a step boundary: tool calls stay with their results
+        log = "\n".join(m["content"] for m in compact(self.messages[1:end]))
+        try:
+            summary = self.summarize(log)
+        except Exception as e:
+            self.notice(f"[couldn't summarize old steps ({e}); shortening them instead]")
+            compacted = compact(self.messages[start:end])
+            self.messages[start:end] = compacted
+            self._compacted_upto = start + len(compacted)
+            return
+        self.messages[1:end] = [{"role": "user",
+                                 "content": "(Summary of the conversation so far) " + summary}]
+        self._compacted_upto = 2
+
+
+def shorten(text, limit=COMPACT_TEXT_CHARS):
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
+def compact(messages):
+    """Turn full steps into: the user's messages, and between them one
+    assistant message with a log of what the bot said and did."""
+    out, log, calls = [], [], {}
+
+    def flush():
+        if log:
+            out.append({"role": "assistant",
+                        "content": "(earlier steps, shortened)\n" + "\n".join(log)})
+            log.clear()
+
+    for message in messages:
+        role, content = message["role"], message.get("content")
+        if role == "user":
+            if isinstance(content, list):
+                texts = [part["text"] for part in content
+                         if part.get("type") == "text" and part["text"].startswith("User: ")]
+            else:
+                texts = [content] if content else []
+            if texts:
+                flush()
+                out.append({"role": "user", "content": "\n".join(texts)})
+        elif role == "assistant":
+            if content and content.startswith("(earlier steps, shortened)"):
+                log.append(content.split("\n", 1)[-1])  # already short: keep it whole
+            elif content and content.strip():
+                log.append(shorten(content))
+            for call in message.get("tool_calls") or []:
+                fn = call.get("function", {})
+                calls[call.get("id")] = f"{fn.get('name', '')}({shorten(fn.get('arguments', ''), 100)})"
+        elif role == "tool":
+            what = calls.pop(message.get("tool_call_id"), "tool")
+            log.append(f"  {what} -> {shorten(content, 120)}")
+    flush()
+    return out
 
 
 _STEERED = object()  # _ask_model's answer when a new user message cut it short
