@@ -18,7 +18,7 @@ import threading
 import time
 
 from agent import Agent
-from config import CHAT_MODEL
+from config import CHAT_MODEL, VERSION
 from hotkeys import start_hotkeys
 from screen import capture, make_dpi_aware
 from tools import Computer
@@ -232,7 +232,7 @@ def main():
     start_hotkeys(on_pause=console.toggle_pause, dictation=make_dictation(console, overlay),
                   terminal=terminal)
 
-    print(f"Computer-use bot ({CHAT_MODEL}). Type an instruction and press Enter.")
+    print(f"Computer-use bot v{VERSION}, using {CHAT_MODEL}. Type an instruction and press Enter.")
     print("Hold Shift to talk, or type. Shift+P pauses/resumes. /help for more.\n")
     try:
         console.read_keys()

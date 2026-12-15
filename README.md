@@ -1,5 +1,7 @@
 # Windows computer-use agent
 
+**Version 1.0 (MVP)**
+
 An AI agent that controls a Windows PC. It sees the screen through screenshots and
 uses the mouse and keyboard through native tool calls to GPT-6.1 Terra (via OpenRouter).
 

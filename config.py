@@ -2,6 +2,8 @@
 
 import os
 
+VERSION = "1.0 (MVP)"
+
 from dotenv import load_dotenv
 
 CHAT_MODEL = "openai/gpt-6.1-terra"
