@@ -12,6 +12,8 @@ import queue
 import threading
 import time
 
+import mascot
+
 WIDTH = 640                 # at 100% display scaling
 TOP_MARGIN = 10
 OPACITY = 0.93
@@ -175,6 +177,11 @@ class Overlay:
         frame.pack(fill="both", expand=True)
         header = tk.Frame(frame, bg=BG)
         header.pack(fill="x")
+        pixel = max(2, round(3 * scale))
+        monkey_canvas = tk.Canvas(header, bg=BG, highlightthickness=0,
+                                  width=mascot.WIDTH * pixel, height=mascot.HEIGHT * pixel)
+        monkey_canvas.pack(side="left")
+        monkey = mascot.Mascot(root, monkey_canvas, pixel)
         dot = tk.Label(header, text="●", bg=BG, fg=COLORS["idle"], font=("Segoe UI", 11))
         dot.pack(side="left")
         status = tk.Label(header, text="", bg=BG, fg=FG, font=("Segoe UI Semibold", 10), anchor="w")
@@ -213,6 +220,7 @@ class Overlay:
                 shown["value"] = view
                 key, status_text, reasoning_text, reply_text = view
                 dot.configure(fg=COLORS[key])
+                monkey.set_state(mascot.FOR_STATUS[key])
                 status.configure(text=status_text)
                 for label, text in ((thinking, reasoning_text), (reply, reply_text)):
                     label.configure(text=text)
