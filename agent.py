@@ -36,11 +36,16 @@ COMPACT_BATCH = 10            # summarize this many steps at a time, so the star
                               # stays the same between requests (helps prompt caching)
 COMPACT_TEXT_CHARS = 300      # how much of each old reply / tool result the summarizer reads
 SUMMARY_PROMPT = (
-    "You compress the history of a session where an AI operates a Windows PC for a user. "
-    "Write a very short summary: at most 3 short sentences, under 60 words. Say what the "
-    "user asked for, what has been done, what is still open, and any detail needed later "
-    "(file names, paths, values, the user's preferences). Plain text, no lists."
+    "You compress the earlier history of a session where an AI operates a Windows PC for a "
+    "user. The user's newest request is kept separately, so this is only about what came "
+    "before it. Write a very short summary: at most 3 short sentences, under 60 words. Say "
+    "what the user asked for and whether each request was finished, and any detail needed "
+    "later (file names, paths, values, the user's preferences). Say clearly that finished "
+    "requests are done. Don't describe anything as still to do: the user has moved on. "
+    "Plain text, no lists."
 )
+SUMMARY_MARK = "(Summary of earlier requests, all handled before the latest one)"
+MAX_TASK_LOG_LINES = 60       # the current task's shortened log keeps this many newest lines
 SETTLE_SECONDS = 0.5          # let the screen update after actions before the next screenshot
 MAX_STEPS_PER_MESSAGE = 60    # pause and check in after this many model turns without a user message
 MAX_API_FAILURES = 3
@@ -464,8 +469,18 @@ class Agent:
         if len(turns) <= KEEP_FULL_STEPS + COMPACT_BATCH:
             return
         end = turns[-KEEP_FULL_STEPS]  # a step boundary: tool calls stay with their results
-        log = "\n".join(m["content"] for m in compact(self.messages[1:end]))
-        job = {"start": start, "end": end, "generation": self._generation}
+        # The current task (the user's latest message onward) is never
+        # summarized: only what came before it is.
+        split = min(end, self._latest_request())
+        job = {"start": start, "end": end, "split": split, "generation": self._generation}
+        old = self.messages[1:split]
+        if not old or (len(old) == 1 and _is_summary(old[0])):
+            job["summary"] = None   # nothing new to summarize; just shorten the current task
+            job["thread"] = threading.Thread(target=lambda: None)
+            job["thread"].start()
+            self._summary_job = job
+            return
+        log = "\n".join(m["content"] for m in compact(old))
 
         def work():
             try:
@@ -477,26 +492,40 @@ class Agent:
         job["thread"].start()
         self._summary_job = job
 
+    def _latest_request(self):
+        """Index of the user's newest message (len(messages) if there is none)."""
+        for i in range(len(self.messages) - 1, 0, -1):
+            if _is_request(self.messages[i]):
+                return i
+        return len(self.messages)
+
     def _apply_summary(self):
-        """Swap the old steps for the finished summary. Messages are only
-        added at the end while it's written, so its indexes still hold. If the
-        summary failed, the old steps are shortened to a log instead."""
+        """Swap the old steps for the finished summary, followed by the
+        current task shortened to a log that keeps the user's words exactly.
+        Messages are only added at the end while the summary is written, so
+        its indexes still hold. If the summary failed, the old steps are
+        shortened to a log instead."""
         job = self._summary_job
         if job is None or job["thread"].is_alive():
             return
         self._summary_job = None
         if job["generation"] != self._generation:
             return  # the conversation was cleared meanwhile
-        start, end = job["start"], job["end"]
+        start, end, split = job["start"], job["end"], job["split"]
         if "error" in job:
             self.notice(f"[couldn't summarize old steps ({job['error']}); shortening them instead]")
-            compacted = compact(self.messages[start:end])
+            compacted = compact(self.messages[start:end], max_log_lines=MAX_TASK_LOG_LINES)
             self.messages[start:end] = compacted
             self._compacted_upto = start + len(compacted)
             return
-        self.messages[1:end] = [{"role": "user",
-                                 "content": "(Summary of the conversation so far) " + job["summary"]}]
-        self._compacted_upto = 2
+        if job["summary"] is None:
+            head = self.messages[1:split]   # the existing summary, if any
+        else:
+            head = [{"role": "user",
+                     "content": SUMMARY_MARK + " " + job["summary"]}]
+        task = compact(self.messages[split:end], max_log_lines=MAX_TASK_LOG_LINES)
+        self.messages[1:end] = head + task
+        self._compacted_upto = 1 + len(head) + len(task)
 
 
 def shorten(text, limit=COMPACT_TEXT_CHARS):
@@ -504,15 +533,35 @@ def shorten(text, limit=COMPACT_TEXT_CHARS):
     return text if len(text) <= limit else text[:limit - 3] + "..."
 
 
-def compact(messages):
-    """Turn full steps into: the user's messages, and between them one
-    assistant message with a log of what the bot said and did."""
+def _is_summary(message):
+    content = message.get("content")
+    return message["role"] == "user" and isinstance(content, str) and content.startswith(SUMMARY_MARK)
+
+
+def _is_request(message):
+    """A message holding something the user said (not just a screenshot or a summary)."""
+    if message["role"] != "user":
+        return False
+    content = message.get("content")
+    if isinstance(content, list):
+        return any(part.get("type") == "text" and part["text"].startswith("User: ")
+                   for part in content)
+    return isinstance(content, str) and content.startswith("User: ")
+
+
+def compact(messages, max_log_lines=None):
+    """Turn full steps into: the user's messages, word for word, and between
+    them one assistant message with a log of what the bot said and did (only
+    its newest max_log_lines lines, if given)."""
     out, log, calls = [], [], {}
 
     def flush():
         if log:
+            lines = log
+            if max_log_lines and len(lines) > max_log_lines:
+                lines = [f"(... {len(lines) - max_log_lines} earlier lines left out)"] + lines[-max_log_lines:]
             out.append({"role": "assistant",
-                        "content": "(earlier steps, shortened)\n" + "\n".join(log)})
+                        "content": "(earlier steps, shortened)\n" + "\n".join(lines)})
             log.clear()
 
     for message in messages:
@@ -528,7 +577,7 @@ def compact(messages):
                 out.append({"role": "user", "content": "\n".join(texts)})
         elif role == "assistant":
             if content and content.startswith("(earlier steps, shortened)"):
-                log.append(content.split("\n", 1)[-1])  # already short: keep it whole
+                log.extend(content.split("\n")[1:])  # already short: keep its lines
             elif content and content.strip():
                 log.append(shorten(content))
             for call in message.get("tool_calls") or []:
