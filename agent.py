@@ -1,7 +1,15 @@
 """The agent loop: screenshot -> model -> tool calls -> results -> screenshot ...
 
 Runs in a background thread. The terminal UI (main.py) talks to it through
-send(), pause flags and clear().
+send(), pause flags and clear(). Anything that wants to follow along live
+(the on-screen pop-up) registers with add_listener() and gets events:
+
+  ("turn", {})                    the model starts a new answer
+  ("reasoning", {"text": delta})  a piece of its thinking summary
+  ("text", {"text": delta})       a piece of its reply
+  ("tool", {"name", "args"})      it is about to run a tool
+  ("done", {"text", "tools"})     the answer is complete (tools = number of tool calls)
+  ("status", {"state"})           idle / thinking / acting / replanning / error
 """
 
 import base64
@@ -24,6 +32,7 @@ except ImportError:
 
 MODEL = "openai/gpt-6.1-terra"
 REASONING_EFFORT = "low"      # none / low / medium / high: higher is slower but more careful
+REASONING_SUMMARY = "auto"    # ask for a readable summary of the thinking (shown in the pop-up)
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 REQUEST_TIMEOUT = 90
 
@@ -39,7 +48,10 @@ load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 API_KEY = os.environ.get("OPENROUTER_API_KEY")
 
 
-def call_openrouter(messages):
+def call_openrouter(messages, on_delta=None, cancel=None):
+    """Stream one answer from the model. on_delta(kind, text) gets each piece
+    of thinking ("reasoning") and reply ("text") as it arrives. Setting the
+    `cancel` Event stops reading. Returns {"content": str, "tool_calls": [...]}."""
     headers = {"Content-Type": "application/json"}
     if API_KEY:
         headers["Authorization"] = f"Bearer {API_KEY}"
@@ -51,16 +63,45 @@ def call_openrouter(messages):
             "messages": messages,
             "tools": TOOLS,
             "tool_choice": "auto",
-            "reasoning": {"effort": REASONING_EFFORT},
+            "reasoning": {"effort": REASONING_EFFORT, "summary": REASONING_SUMMARY},
+            "stream": True,
         },
         timeout=REQUEST_TIMEOUT,
+        stream=True,
     )
-    if response.status_code >= 400:
-        raise RuntimeError(f"HTTP {response.status_code}: {response.text[:500]}")
-    data = response.json()
-    if "error" in data:
-        raise RuntimeError(str(data["error"])[:500])
-    return data["choices"][0]["message"]
+    with response:
+        if response.status_code >= 400:
+            raise RuntimeError(f"HTTP {response.status_code}: {response.text[:500]}")
+        content = []
+        calls = {}  # index -> {"id", "type", "function": {"name", "arguments"}}
+        for raw in response.iter_lines():
+            if cancel is not None and cancel.is_set():
+                break
+            line = raw.decode("utf-8", errors="replace")
+            if not line.startswith("data: "):
+                continue  # blank lines and ": OPENROUTER PROCESSING" keep-alives
+            if line == "data: [DONE]":
+                break
+            event = json.loads(line[6:])
+            if "error" in event:
+                raise RuntimeError(str(event["error"])[:500])
+            for choice in event.get("choices", []):
+                delta = choice.get("delta") or {}
+                if delta.get("reasoning") and on_delta:
+                    on_delta("reasoning", delta["reasoning"])
+                if delta.get("content"):
+                    content.append(delta["content"])
+                    if on_delta:
+                        on_delta("text", delta["content"])
+                for piece in delta.get("tool_calls") or []:
+                    call = calls.setdefault(piece.get("index", 0), {
+                        "id": None, "type": "function", "function": {"name": "", "arguments": ""}})
+                    if piece.get("id"):
+                        call["id"] = piece["id"]
+                    fn = piece.get("function") or {}
+                    call["function"]["name"] += fn.get("name") or ""
+                    call["function"]["arguments"] += fn.get("arguments") or ""
+    return {"content": "".join(content), "tool_calls": [calls[i] for i in sorted(calls)]}
 
 
 class Agent:
@@ -81,6 +122,24 @@ class Agent:
         self.messages = [{"role": "system", "content": SYSTEM_PROMPT}]
         self.busy = False                   # working on a task (vs. waiting for the user)
         self.steps_since_user = 0
+        self.state = "idle"                 # idle / thinking / acting / replanning / error
+        self._listeners = []
+
+    # --- live events (for the pop-up) ---
+    def add_listener(self, callback):
+        """callback(kind, data) is called from the agent's threads; keep it quick."""
+        self._listeners.append(callback)
+
+    def emit(self, kind, **data):
+        for callback in self._listeners:
+            try:
+                callback(kind, data)
+            except Exception:
+                pass
+
+    def _set_state(self, state):
+        self.state = state
+        self.emit("status", state=state)
 
     # --- called from the UI thread ---
     def send(self, text):
@@ -110,6 +169,7 @@ class Agent:
                     self._clear_requested.clear()
                     self.messages = self.messages[:1]
                     self.busy = False
+                    self._set_state("idle")
                 if self.paused or (not self.busy and self.inbox.empty()):
                     time.sleep(0.05)
                     continue
@@ -147,10 +207,13 @@ class Agent:
         self.messages.append({"role": "user", "content": content})
         self._drop_old_screenshots()
 
+        self._set_state("thinking")
         message = self._ask_model(new_texts)
         if message is None:
+            self._set_state("error")
             return
         if message is _STEERED:
+            self._set_state("replanning")
             # A new message came in while the model was thinking: throw that
             # answer away and ask again right away with the new message.
             self.messages.pop()
@@ -164,16 +227,18 @@ class Agent:
         stored = {"role": "assistant", "content": message.get("content"), "tool_calls": tool_calls}
         if not tool_calls:
             stored.pop("tool_calls")
-        if message.get("reasoning_details"):
-            stored["reasoning_details"] = message["reasoning_details"]
         self.messages.append(stored)
+        self.emit("done", text=text, tools=len(tool_calls))
 
         if text:
             self.log(f"AI: {text}")
         if not tool_calls:
             self.busy = False
+            self._set_state("idle")
             self.log("[waiting for your next message]")
             return
+
+        self._set_state("acting")
 
         self._run_tool_calls(tool_calls, shot)
         self.steps_since_user += 1
@@ -189,10 +254,16 @@ class Agent:
         doesn't have to wait for a slow answer. Returns _STEERED if abandoned."""
         result = {}
         snapshot = list(self.messages)
+        cancel = threading.Event()
+        self.emit("turn")
+
+        def on_delta(kind, text):
+            if not cancel.is_set():
+                self.emit(kind, text=text)
 
         def worker():
             try:
-                result["message"] = self.call_model(snapshot)
+                result["message"] = self.call_model(snapshot, on_delta=on_delta, cancel=cancel)
             except Exception as e:
                 result["error"] = e
 
@@ -200,7 +271,8 @@ class Agent:
         thread.start()
         while thread.is_alive():
             if self.stopped.is_set() or not self.inbox.empty():
-                return _STEERED  # the request finishes in the background and is ignored
+                cancel.set()  # the stream stops in the background and is ignored
+                return _STEERED
             thread.join(0.05)
         if "error" in result:
             raise result["error"]
@@ -248,6 +320,7 @@ class Agent:
                 try:
                     args = json.loads(raw_args)
                     self.log(f"  -> {name}({_short_args(args)})")
+                    self.emit("tool", name=name, args=args)
                     result = self._run_one(name, args, shot)
                 except json.JSONDecodeError:
                     result = "Error: the arguments were not valid JSON."
