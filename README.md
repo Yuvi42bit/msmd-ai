@@ -44,7 +44,8 @@
 
 ## Install
 
-On Windows, open PowerShell and paste this one line:
+Works on Windows 10 and 11. Open PowerShell (press Start, type `powershell`, press Enter) and
+paste this one line:
 
 ```
 powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/Yuvi42bit/msmd-ai/main/install.ps1 | iex"
@@ -56,8 +57,12 @@ That's all the setup. It needs no admin rights, and it:
    have it;
 2. uses your Python if it's 3.10 or newer, or otherwise downloads a private copy of Python 3.12
    just for MSMD (your own Python, if any, isn't touched);
-3. installs MSMD and adds the `msmd` command to your PATH;
+3. installs MSMD from [PyPI](https://pypi.org/project/msmd-ai/) (or from this GitHub repo if
+   PyPI doesn't have it) and adds the `msmd` command to your PATH;
 4. starts MSMD.
+
+You need an [OpenRouter](https://openrouter.ai) account with some credits; a few dollars lasts a
+long time.
 
 The first time MSMD starts it asks for your OpenRouter API key, with a link to
 https://openrouter.ai/settings/keys where you can make one. Paste it and it's checked and saved
@@ -203,6 +208,7 @@ Where things are:
 | `msmd/overlay.py` | The pop-up |
 | `msmd/config.py` | Model names and the API key |
 | `install.ps1` | The one-command Windows installer |
+| `.github/workflows/publish.yml` | Publishes a new version to PyPI when a GitHub release is made (see `PUBLISHING.md`) |
 
 ## Safety
 
