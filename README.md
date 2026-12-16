@@ -2,7 +2,7 @@
 
 ### Monkey See Monkey Do!
 
-**Version 1.0 (MVP)**
+**Version 1.1.0 (MVP)**
 
 **Agentic loop**
 
@@ -42,33 +42,77 @@
   it, double-click it to reset. While the bot is working it lets clicks through, so it never
   blocks the bot.
 
-## Setup
+## Install
+
+On Windows, open PowerShell and paste this one line:
 
 ```
-pip install -r requirements.txt
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/Yuvi42bit/msmd-ai/main/install.ps1 | iex"
 ```
 
-Put your OpenRouter key in a `.env` file in this folder:
+That's all the setup. It needs no admin rights, and it:
+
+1. installs [uv](https://docs.astral.sh/uv/), a small tool that manages Python apps, if you don't
+   have it;
+2. uses your Python if it's 3.10 or newer, or otherwise downloads a private copy of Python 3.12
+   just for MSMD (your own Python, if any, isn't touched);
+3. installs MSMD and adds the `msmd` command to your PATH;
+4. starts MSMD.
+
+The first time MSMD starts it asks for your OpenRouter API key, with a link to
+https://openrouter.ai/settings/keys where you can make one. Paste it and it's checked and saved
+to `%APPDATA%\MSMD\API-key.txt`, so you only do this once per computer. If the key stops
+working, MSMD asks for a new one. If your balance is under $0.25 it asks you to add credits at
+https://openrouter.ai/settings/credits first (or type `skip`). MSMD uses your OpenRouter
+credits: each step costs a fraction of a cent.
+
+After that, open any terminal and type `msmd`.
+
+### Commands
+
+| Command | What it does |
+| --- | --- |
+| `msmd` | Start MSMD |
+| `msmd key` | Show your API key (hidden in the middle), whether it works and your balance, then ask if you want to change it |
+| `msmd update` | Update MSMD to the newest version. Your API key is kept, so you don't enter it again |
+| `msmd --version` | Show the version |
+| `msmd --help` | List these commands |
+
+`msmd update` updates MSMD the way you installed it (uv, pipx, pip or a git copy). On Windows it
+opens a new window for the update, because the running MSMD can't replace itself; start `msmd`
+again when that window says it's done. Running the install line again also updates it.
+
+If OpenRouter rejects your key or your balance runs out while MSMD is working, it pauses and
+tells you what to do: run `msmd key` in another terminal for a new key, or add credits at
+https://openrouter.ai/settings/credits. Then press Shift+P to carry on; there's no need to
+restart.
+
+**Already use Python tools?** Install it like any other: `uv tool install msmd-ai` or
+`pipx install msmd-ai`, then run `msmd`.
+
+**Heads-up:** MSMD controls your real mouse and keyboard. Press Shift+P to pause it at any time.
+
+### From the source code
 
 ```
-OPENROUTER_API_KEY=sk-or-...
-```
-
-## Run
-
-```
-python main.py
-```
-
-Or install the `msmd` command once, from this folder, and then start the bot from any terminal:
-
-```
+git clone https://github.com/Yuvi42bit/msmd-ai
+cd msmd-ai
 pip install -e .
 msmd
 ```
 
-`-e` keeps it pointing at this folder, so code edits and the `.env` key are picked up without
-reinstalling.
+`-e` keeps the `msmd` command pointing at this folder, so code edits are picked up without
+reinstalling. You can also run `python main.py` from the folder after
+`pip install -r requirements.txt`. Instead of pasting the key, you can set it as the
+`OPENROUTER_API_KEY` environment variable or in a `.env` file in this folder
+(`OPENROUTER_API_KEY=sk-or-...`). A working key in `API-key.txt` is used first. `msmd update`
+in a git copy runs `git pull` and reinstalls the requirements.
+
+## Run
+
+```
+msmd
+```
 
 Type an instruction and press Enter, e.g. `open notepad and write a haiku about rain`.
 
@@ -100,7 +144,7 @@ A small bar at the top of the screen shows what's going on:
 
 Only you see it. The window is excluded from screen capture, so it never appears in the AI's
 screenshots (this needs Windows 10 version 2004 or later; on older versions the bot warns you
-that the AI can see it). Clicks pass straight through it. Turn it off with `SHOW_OVERLAY = False` in `main.py`.
+that the AI can see it). Clicks pass straight through it. Turn it off with `SHOW_OVERLAY = False` in `msmd/main.py`.
 It needs tkinter, which the normal python.org installer includes.
 
 ### Voice
@@ -108,7 +152,7 @@ It needs tkinter, which the normal python.org installer includes.
 Hold Shift on its own and talk. The bot holds still while you speak, and what you said is sent to
 it as soon as you release Shift. Typing a capital letter, pressing Shift+P or Shift-clicking
 cancels it, so normal typing isn't affected. Quick taps and silence are ignored and never
-sent. Run `python dictate.py` to try the microphone on its own. The microphone stays open
+sent. Run `python -m msmd.dictate` to try the microphone on its own. The microphone stays open
 while the bot runs, so Windows shows the mic-in-use icon, but audio is only kept and sent while
 you hold Shift.
 
@@ -125,18 +169,18 @@ You can send a message at any time, and the bot reacts right away, whatever it's
 
 ## How it works
 
-1. `screen.py` screenshots the whole main monitor and shrinks it to at most 768 px wide.
-2. `agent.py` sends the screenshot, its size in pixels, and the conversation to the model,
-   along with the tool schemas from `tools.py`.
+1. `msmd/screen.py` screenshots the whole main monitor and shrinks it to at most 768 px wide.
+2. `msmd/agent.py` sends the screenshot, its size in pixels, and the conversation to the model,
+   along with the tool schemas from `msmd/tools.py`.
 3. The model answers with one `actions` call whose steps are `click`, `type`, `keypress`,
    `hold`, `release`, `scroll`, `click_element`, `wait_for` or `wait`. Each step runs the
-   moment it has streamed in; `tools.py` scales the coordinates back to real screen pixels and
+   moment it has streamed in; `msmd/tools.py` scales the coordinates back to real screen pixels and
    carries it out. If a step fails or you interrupt, the rest are skipped.
 4. The step results go back as one `tool` message. Once the screen has stopped changing (checked
    with tiny thumbnails, 0.15-0.5 s), a fresh screenshot is taken and the loop repeats until the
    model replies without an `actions` call. When it sets `done` on a batch that finishes the
    task, it gets one more screenshot to confirm the task really worked before going idle
-   (`VERIFY_DONE` in `agent.py`). If it says what it will do next without an `actions` call,
+   (`VERIFY_DONE` in `msmd/agent.py`). If it says what it will do next without an `actions` call,
    it is told to act instead of the task ending. Text of 20+ characters is
    pasted through the clipboard instead of typed; your clipboard text is put back afterwards.
 
@@ -146,16 +190,19 @@ Where things are:
 
 | File | What's in it |
 | --- | --- |
-| `main.py` | Starts everything; the terminal |
-| `agent.py` | The agent loop (reasoning effort and other settings at the top) |
-| `prompt.py` | The system prompt |
-| `tools.py` | Tool schemas and the mouse/keyboard code |
-| `clipboard.py` | Plain-text clipboard access, for pasting long text |
-| `screen.py` | Screenshots (size setting at the top) |
-| `dictate.py` | Voice input |
-| `hotkeys.py` | The global Shift / Shift+P hook |
-| `overlay.py` | The pop-up |
-| `config.py` | Model names and the API key |
+| `msmd/main.py` | Starts everything; the terminal |
+| `msmd/agent.py` | The agent loop (reasoning effort and other settings at the top) |
+| `msmd/prompt.py` | The system prompt |
+| `msmd/tools.py` | Tool schemas and the mouse/keyboard code |
+| `msmd/clipboard.py` | Plain-text clipboard access, for pasting long text |
+| `msmd/apikey.py` | Asks for and saves the OpenRouter API key, checks the balance, and runs `msmd key` |
+| `msmd/updater.py` | Runs `msmd update` |
+| `msmd/screen.py` | Screenshots (size setting at the top) |
+| `msmd/dictate.py` | Voice input |
+| `msmd/hotkeys.py` | The global Shift / Shift+P hook |
+| `msmd/overlay.py` | The pop-up |
+| `msmd/config.py` | Model names and the API key |
+| `install.ps1` | The one-command Windows installer |
 
 ## Safety
 

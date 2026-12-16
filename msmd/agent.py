@@ -23,9 +23,10 @@ import time
 
 import requests
 
-from config import CHAT_MODEL, CHAT_PROVIDER, OPENROUTER_URL, SUMMARY_MODEL, auth_headers
-from prompt import SYSTEM_PROMPT
-from tools import ACTIONS_TOOL, MAX_WAIT_MS, TOOLS
+from .apikey import OpenRouterError
+from .config import CHAT_MODEL, CHAT_PROVIDER, OPENROUTER_URL, SUMMARY_MODEL, auth_headers
+from .prompt import SYSTEM_PROMPT
+from .tools import ACTIONS_TOOL, MAX_WAIT_MS, TOOLS
 
 REASONING_EFFORT = "minimal"  # none / minimal / low / medium / high: higher is slower but more
                               # careful. Terra thinks for only ~15 tokens per step even on
@@ -126,7 +127,7 @@ def call_openrouter(messages, on_delta=None, cancel=None, on_tool_update=None):
     )
     with response:
         if response.status_code >= 400:
-            raise RuntimeError(f"HTTP {response.status_code}: {response.text[:500]}")
+            raise OpenRouterError(response.status_code, response.text[:500])
         content = []
         calls = {}  # index -> {"id", "type", "function": {"name", "arguments"}}
         for raw in response.iter_lines():
@@ -139,7 +140,11 @@ def call_openrouter(messages, on_delta=None, cancel=None, on_tool_update=None):
                 break
             event = json.loads(line[6:])
             if "error" in event:
-                raise RuntimeError(str(event["error"])[:500])
+                error = event["error"]
+                code = error.get("code") if isinstance(error, dict) else None
+                if code in (401, 402):
+                    raise OpenRouterError(code, str(error.get("message", ""))[:500])
+                raise RuntimeError(str(error)[:500])
             for choice in event.get("choices", []):
                 delta = choice.get("delta") or {}
                 if delta.get("reasoning") and on_delta:
@@ -177,7 +182,7 @@ def summarize_openrouter(history):
         timeout=REQUEST_TIMEOUT,
     )
     if response.status_code >= 400:
-        raise RuntimeError(f"HTTP {response.status_code}: {response.text[:300]}")
+        raise OpenRouterError(response.status_code, response.text[:300])
     text = (response.json()["choices"][0]["message"].get("content") or "").strip()
     if not text:
         raise RuntimeError("empty summary")
@@ -548,20 +553,36 @@ class Agent:
         while not self.stopped.is_set():
             try:
                 return self._call_interruptibly(shot)
+            except OpenRouterError as e:
+                if e.status in (401, 402):   # retrying won't help: the user has to fix it
+                    self._pause_on_api_error(new_texts, f"[{e}]")
+                    return None
+                failures += 1
+                self.notice(f"[API error {failures}/{MAX_API_FAILURES}] {e}")
+                if failures >= MAX_API_FAILURES:
+                    break
+                time.sleep(2 * failures)
             except Exception as e:
                 failures += 1
                 self.notice(f"[API error {failures}/{MAX_API_FAILURES}] {e}")
                 if failures >= MAX_API_FAILURES:
                     break
                 time.sleep(2 * failures)
-        # Give up on this step: drop the screenshot turn and keep the user's
-        # text so it's sent again next time.
+        self._pause_on_api_error(new_texts)
+        return None
+
+    def _pause_on_api_error(self, new_texts, reason=None):
+        """Give up on this step: drop the screenshot turn and keep the user's
+        text so it's sent again next time, then pause."""
         self.messages.pop()
         for t in new_texts:
             self.inbox.put(t)
         self.manual_pause.set()
-        self.notice("[paused: the model didn't answer. Press Shift+P to retry]")
-        return None
+        if reason:
+            self.notice(reason)
+            self.notice("[paused: fix that, then press Shift+P to retry]")
+        else:
+            self.notice("[paused: the model didn't answer. Press Shift+P to retry]")
 
     def _run_tool_calls(self, tool_calls, shot):
         """Run each call's steps and add one tool message per call (the API

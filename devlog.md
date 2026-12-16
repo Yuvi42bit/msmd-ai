@@ -31,3 +31,23 @@ The first complete version: a Windows computer-use agent, built from my Minecraf
 Tested without a real Windows PC: the real model and Whisper, with a fake screen, mouse,
 keyboard and mic (14 offline tests). Still to test on my PC: the real mouse and keyboard,
 hotkeys, microphone, and the pop-up.
+
+---
+
+## v1.1.0
+
+Faster, and installable by anyone with one command.
+
+- **Speed:** terra runs on OpenRouter's fast endpoint with minimal reasoning, on 768 px
+  screenshots. Steps run while the answer is still streaming, all actions go through one
+  `actions` tool so the model batches 2-5 steps per answer, and the waits after each action
+  adapt to when the screen stops changing. A simple task takes about 2 seconds.
+- **Clipboard:** long text is pasted instead of typed, and the clipboard is put back after (1.0.1).
+- **API key:** on first run MSMD asks for an OpenRouter key and saves it to
+  `%APPDATA%\MSMD\API-key.txt`. It asks again if the key stops working, and asks you to add
+  credits when the balance is low.
+- **Install:** packaged for PyPI as `msmd-ai`, with a one-line PowerShell installer that sets up
+  uv and Python 3.10+ if needed.
+- **Commands:** `msmd key` shows the key and lets you change it; `msmd update` updates MSMD and
+  keeps the key. If the key is rejected or the balance runs out mid-task, MSMD pauses and says
+  how to fix it, and picks up a new key without restarting.

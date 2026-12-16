@@ -11,7 +11,7 @@ shown. Computer.run() converts them to real screen pixels.
 import threading
 import time
 
-import clipboard
+from . import clipboard
 
 
 def tool(name, description, /, **params):
@@ -451,7 +451,7 @@ class Computer:
         return f"scrolled ({delta_x}, {delta_y}) at ({x}, {y})"
 
     def _find(self, name, control_type, timeout_ms):
-        import uia  # only here, so the rest works without UI Automation
+        from . import uia  # only here, so the rest works without UI Automation
         ms = DEFAULT_FIND_MS if timeout_ms is None else max(0, min(int(timeout_ms), MAX_WAIT_MS))
         found, seen = uia.find(name, control_type, timeout=ms / 1000, should_stop=self.should_stop)
         if found is None:

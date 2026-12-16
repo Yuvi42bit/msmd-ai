@@ -3,7 +3,7 @@ Keys and clicks the bot sends itself are ignored."""
 
 import ctypes
 
-from config import LLKHF_INJECTED, LLMHF_INJECTED
+from .config import LLKHF_INJECTED, LLMHF_INJECTED
 
 VK_P = 0x50
 

@@ -68,7 +68,7 @@ sentence on what this step does.
 - hold keeps a key or button down until release.
 - If something fails twice, try a different way.
 - The user's newest message takes priority. Never click, type into or close the \
-terminal window running main.py.
+terminal window running MSMD.
 - When the task is finished and you didn't set done, reply with a short summary \
 and no actions call. To ask the user something, also make no actions call.
 
