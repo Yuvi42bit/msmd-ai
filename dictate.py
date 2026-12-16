@@ -28,6 +28,8 @@ PREROLL_SECONDS = 0.3    # audio kept from just before Shift went down, so the f
 MIN_HOLD_SECONDS = 0.35  # shorter Shift presses are ignored (normal typing)
 MIN_SPEECH_SECONDS = 0.3
 SILENCE_RMS = 120        # quieter than this (int16 RMS) counts as silence and isn't sent
+FINAL_RETRIES = 3            # retries for the transcription that gets sent to the bot
+RETRY_SECONDS = 1.0          # pause before a retry (grows each time)
 PARTIAL_EVERY_SECONDS = 1.0  # while you talk, how often the audio so far is transcribed for the pop-up
 
 
@@ -102,21 +104,27 @@ def is_silent(samples):
     return rms < SILENCE_RMS
 
 
-def transcribe(wav_bytes):
-    """Send WAV audio to Whisper; returns the text."""
+def transcribe(wav_bytes, retries=0):
+    """Send WAV audio to Whisper; returns the text. A 402 or 429 (credits
+    held by other requests still running, or rate limits) is retried up to
+    `retries` times, after a short pause, so what you said isn't lost."""
     data = {"model": WHISPER_MODEL}
     if LANGUAGE:
         data["language"] = LANGUAGE
-    response = requests.post(
-        OPENROUTER_URL + "/audio/transcriptions",
-        headers=auth_headers(),
-        files={"file": ("speech.wav", wav_bytes, "audio/wav")},
-        data=data,
-        timeout=60,
-    )
-    if response.status_code >= 400:
-        raise RuntimeError(f"HTTP {response.status_code}: {response.text[:300]}")
-    return (response.json().get("text") or "").strip()
+    for attempt in range(retries + 1):
+        response = requests.post(
+            OPENROUTER_URL + "/audio/transcriptions",
+            headers=auth_headers(),
+            files={"file": ("speech.wav", wav_bytes, "audio/wav")},
+            data=data,
+            timeout=60,
+        )
+        if response.status_code in (402, 429) and attempt < retries:
+            time.sleep(RETRY_SECONDS * (attempt + 1))
+            continue
+        if response.status_code >= 400:
+            raise RuntimeError(f"HTTP {response.status_code}: {response.text[:300]}")
+        return (response.json().get("text") or "").strip()
 
 
 def dictate(stop, cancel=None, mic=None, on_transcribing=None):
@@ -138,7 +146,7 @@ def dictate(stop, cancel=None, mic=None, on_transcribing=None):
         return ""
     if on_transcribing:
         on_transcribing()
-    text = transcribe(to_wav(samples))
+    text = transcribe(to_wav(samples), retries=FINAL_RETRIES)
     return clean(text)
 
 

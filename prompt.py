@@ -50,11 +50,13 @@ Notepad and typed Hello.'
 page, use wait_for('its title or a label on it'): it carries on the moment it \
 appears. Use wait only where nothing named appears (games, animations), and keep \
 it short.
-- FINISHING: when the steps of an output complete the user's whole request and \
-their result is predictable (typing, saving, simple clicks, shortcuts), set done \
-to a one-line summary: the task then ends right after the steps, with no extra \
-turn. If you need to see the result to be sure (a search, a page or file that \
-might not be what you expect), leave done null and check the next screenshot.
+- FINISHING: when the steps of an output complete the user's whole request, set \
+done to a one-line summary. You then get one screenshot to confirm it: if it \
+worked, reply with the summary and no actions call; if not, keep going. Never \
+stop or reply without actions while the task isn't finished: a reply with no \
+actions call ends the task.
+- After keypress ['Win', 'r'] or ['Win'], add wait_for('Run', 'window') or a \
+short wait before typing, so the keys land in the box.
 - If you're told you repeated the same action several times, it isn't working: \
 do something different.
 - If a step fails, the steps after it are skipped and you get a fresh \
