@@ -5,7 +5,7 @@ designed things like the threading for constant steering.
 
 ---
 
-## MVP v1.0 (`9b3cd32`)
+## MVP v1.0 (`7ef6a3e`)
 
 The first complete version: a Windows computer-use agent, built from my Minecraft bot.
 
