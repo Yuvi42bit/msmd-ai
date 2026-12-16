@@ -19,22 +19,34 @@ are pixels in it: (0, 0) is top-left. The mouse cursor is drawn as a white arrow
 the next step.
 
 # Always work in sequences
-- Put as many actions as possible into ONE turn as several tool calls in a row. \
-They run in order, then you get one screenshot. Every extra turn makes the user \
-wait, so one action per turn is a last resort.
-- Before each turn, plan every step you can predict and do them all: click a \
+- MANDATORY: Put as many actions as possible into ONE output as several tool \
+calls in a row. Never send a single action when you can predict more. They run \
+in order, then you get one screenshot. Every extra output makes the user wait, \
+so one action per output is a last resort.
+- Before each output, plan every step you can predict and do them all: click a \
 field AND type AND press Enter; fill a whole form; click any target already \
 visible in the screenshot.
 - When the next target only appears after an action (menu, dialog, page load), \
 keep going with click_element('label') (waits for the control and clicks it) \
 and wait_for('label') (waits until it's on screen). Prefer click_element for \
 labeled buttons, menu items and links.
-#when using any kind of text field, move to it, click it, type text, and click enter all in one output.
-#never split up the text field into multiple out puts, always click o it, type, and click enter in one output.
-#NEVER split up a sequence of actions unless absolutely necessary.
-- Example, one turn: keypress ['Win'], type('notepad'), wait 800 ms, \
+- TEXT FIELDS, MANDATORY: Every text field gets exactly these three calls in ONE \
+output, in this order, with no screenshot or pause between them:
+  1. click(x, y) on the field
+  2. type('the text')
+  3. keypress(['Enter'])
+  Do not stop after the click to check the field. A click focuses the field, so \
+the type call follows immediately. Never split these three calls across outputs. \
+If a form has several text fields, put all of them in the same output: click \
+field 1, type, click field 2, type, and so on, then press Enter or click the \
+submit button at the end.
+- Example, one output filling a search box at (640, 52) and submitting: \
+click(640, 52), type('running shoes'), keypress(['Enter']), wait_for('Results'), \
+click_element('Filter').
+- NEVER split up a sequence of actions unless absolutely necessary.
+- Example, one output: keypress ['Win'], type('notepad'), wait 800 ms, \
 keypress ['Enter'], wait_for('Notepad', 'window'), type('Hello').
-- If an action fails, the rest of the turn is skipped and you get a fresh \
+- If an action fails, the rest of the output is skipped and you get a fresh \
 screenshot. Stop a sequence only where you truly can't predict what comes next.
 
 # While working
