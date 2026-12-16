@@ -32,6 +32,9 @@ REASONING_EFFORT = "minimal"  # none / minimal / low / medium / high: higher is 
                               # "medium", so "minimal" costs almost no time.
 REASONING_SUMMARY = "auto"    # readable summary of the thinking for the pop-up (unused with "none")
 REQUEST_TIMEOUT = 90
+MAX_OUTPUT_TOKENS = 4000      # a step is ~200 tokens. Without a cap OpenRouter reserves the cost of
+                              # the model's 128k-token maximum (~$1.28 on the fast tier) for every
+                              # request in flight, and a few at once exhaust a small balance (402)
 STREAM_TOOLS = True           # run each step as soon as it has streamed in, while the model
                               # is still writing the rest (False: wait for the whole answer)
 
@@ -112,6 +115,7 @@ def call_openrouter(messages, on_delta=None, cancel=None, on_tool_update=None):
             "messages": messages,
             "tools": TOOLS,
             "tool_choice": "auto",
+            "max_tokens": MAX_OUTPUT_TOKENS,
             "reasoning": ({"effort": "none"} if REASONING_EFFORT == "none"
                           else {"effort": REASONING_EFFORT, "summary": REASONING_SUMMARY}),
             "provider": CHAT_PROVIDER,
