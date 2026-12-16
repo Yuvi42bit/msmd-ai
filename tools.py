@@ -186,7 +186,7 @@ TOOLS = [{
             "Do actions on the computer, in order. Put EVERY action you can predict for "
             "this turn into steps (often 3 to 8): you get a new screenshot only after all "
             "of them have run. If a step fails, the steps after it are skipped. Set done "
-            "when these steps finish the whole task, so it ends without another look."),
+            "when these steps finish the whole task."),
         "strict": True,
         "parameters": {
             "type": "object",
@@ -199,8 +199,8 @@ TOOLS = [{
                 "description": (
                     "null, unless these steps finish the user's whole request and their "
                     "result is predictable (typing, saving, simple clicks): then a one-line "
-                    "summary for the user, and the task ends right after the steps, with "
-                    "no new screenshot. It is ignored if any step fails."),
+                    "summary for the user. You then get one screenshot to confirm it worked "
+                    "before the task ends. It is ignored if any step fails."),
             }},
             "required": ["steps", "done"],
             "additionalProperties": False,
@@ -214,6 +214,7 @@ MAX_SCROLL_NOTCHES = 30
 DRAG_STEPS = 20
 TYPE_CHUNK = 8          # check whether the user wants it to stop every this many characters
 TYPE_DELAY = 0.01       # seconds between characters, so fast typing doesn't come out garbled
+WIN_SETTLE = 0.5        # seconds after a Win shortcut, so the Start menu or Run box is open
 FOCUS_DELAY = 0.15      # seconds after type() clicks a field, so it has focus before the first key
 PASTE_MIN_CHARS = 20    # longer text is pasted through the clipboard instead of typed key by key
 PASTE_SETTLE = 0.3      # seconds the app gets to read the clipboard before it's put back
@@ -385,6 +386,10 @@ class Computer:
         finally:
             for key in reversed(pressed):
                 self.keyboard.release(key)
+        if self.keys["win"] in resolved:
+            # Win and Win+R open the Start menu or Run box: give it time to
+            # appear, or the next typed keys land in the old window.
+            time.sleep(WIN_SETTLE)
         return "pressed " + "+".join(keys)
 
     def _hold_target(self, key, button):

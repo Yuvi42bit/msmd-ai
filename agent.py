@@ -15,6 +15,7 @@ pop-up):
 """
 
 import base64
+import re
 import json
 import queue
 import threading
@@ -56,6 +57,8 @@ SETTLE_SECONDS = 0.5          # after actions, wait at most this long for the sc
 SETTLE_MIN_SECONDS = 0.15     # ...and at least this long, so a slow app has a moment to react
 SETTLE_POLL = 0.05            # how often to look while waiting
 SETTLE_TOLERANCE = 1.0        # average change per thumbnail pixel (0-255) that still counts as still
+VERIFY_DONE = True            # when the model sets done, look at one more screenshot before
+                              # going idle, so a step that silently did nothing gets caught
 MAX_STEPS_PER_MESSAGE = 60    # pause and check in after this many model turns without a user message
 MAX_API_FAILURES = 3
 REPEAT_LIMIT = 3              # warn the model after this many turns in a row with the same actions
@@ -205,6 +208,9 @@ class Agent:
         self._last_actions = None           # the previous turn's actions, to spot a loop
         self._repeats = 0                   # turns in a row with those same actions
         self._repeat_note = ""              # told to the model on its next step
+        self._check_note = ""               # asks the model to confirm the task is done
+        self._nudged = False                # already told it to act instead of narrating
+        self._checking = False              # this turn is the look that confirms done
         self.state = "idle"                 # idle / thinking / acting / replanning / error
         self._listeners = []
 
@@ -288,6 +294,7 @@ class Agent:
                     self._compacted_upto = 1
                     self._summary_job = None
                     self._last_actions, self._repeats, self._repeat_note = None, 0, ""
+                    self._check_note, self._nudged, self._checking = "", False, False
                     self._generation += 1
                     self.busy = False
                     self.release_held("the conversation was cleared")
@@ -316,6 +323,7 @@ class Agent:
             self.busy = True
             self.steps_since_user = 0
             self._last_actions, self._repeats = None, 0
+            self._nudged = self._checking = False
         # Show "thinking" right away, not after the screenshot, so the pop-up
         # never says idle while a step is starting.
         self._set_state("thinking")
@@ -331,8 +339,8 @@ class Agent:
         held = self.held()
         if held:
             info += f" You are holding: {', '.join(held)}."
-        info += self._released_note + self._repeat_note
-        self._released_note = self._repeat_note = ""
+        info += self._released_note + self._repeat_note + self._check_note
+        self._released_note = self._repeat_note = self._check_note = ""
         content.append({"type": "text", "text": info})
         content.append({
             "type": "image_url",
@@ -362,6 +370,13 @@ class Agent:
             stored.pop("tool_calls")
         self.messages.append(stored)
         self.emit("done", text=text, tools=len(tool_calls))
+        if not tool_calls and self.steps_since_user > 0 and not self._nudged and _promises_action(text):
+            # Mid-task it said what it will do but didn't call actions: that
+            # would end the task with nothing done. Ask it to act, once.
+            self._nudged = True
+            self._check_note = (" You said what you'd do next but made no actions call, so "
+                                "nothing happened. If the task isn't finished, call actions now.")
+            return
         if not tool_calls:
             self.busy = False
             self.release_held("the task is done")
@@ -378,6 +393,15 @@ class Agent:
             self.messages.extend(results)
             done = message.get("done")
         self._check_repeats(tool_calls)
+        checking, self._checking = self._checking, False
+        if done and VERIFY_DONE and not checking and self.interruption() is None:
+            # Every step "worked", but a key can land before a window opens or
+            # a click can miss. Take one more look before going idle.
+            self._check_note = (f" You said these steps finish the task (\"{shorten(done, 200)}\"). "
+                                "Check this screenshot. If the task really is done, reply with a "
+                                "one-line summary and no actions call. If not, carry on.")
+            self._checking = True
+            done = None
         if done and self.interruption() is None:
             # The model said these steps finish the task and they all worked:
             # end now instead of spending another turn looking at the result.
@@ -732,6 +756,16 @@ def _call_done(tool_calls):
         return None
     done = args.get("done") if isinstance(args, dict) else None
     return done.strip() if isinstance(done, str) and done.strip() else None
+
+
+_PROMISE = re.compile(r"^(i'll|i will|i'm going to|i am going to|let me|let's|now i|next,? i|going to)\b")
+
+
+def _promises_action(text):
+    """True when a reply says what it's about to do ("I'll open...") rather
+    than reporting a result or asking something."""
+    text = text.strip().lower().replace("\u2019", "'")
+    return bool(text) and not text.endswith("?") and bool(_PROMISE.match(text))
 
 
 def _same_screen(a, b):

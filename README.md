@@ -134,8 +134,10 @@ You can send a message at any time, and the bot reacts right away, whatever it's
    carries it out. If a step fails or you interrupt, the rest are skipped.
 4. The step results go back as one `tool` message. Once the screen has stopped changing (checked
    with tiny thumbnails, 0.15-0.5 s), a fresh screenshot is taken and the loop repeats until the
-   model replies without an `actions` call, or sets `done` on a batch that finishes the task (the
-   task then ends with no extra turn, as long as every step worked). Text of 20+ characters is
+   model replies without an `actions` call. When it sets `done` on a batch that finishes the
+   task, it gets one more screenshot to confirm the task really worked before going idle
+   (`VERIFY_DONE` in `agent.py`). If it says what it will do next without an `actions` call,
+   it is told to act instead of the task ending. Text of 20+ characters is
    pasted through the clipboard instead of typed; your clipboard text is put back afterwards.
 
 Only the 3 newest screenshots are kept in the history to save tokens.
