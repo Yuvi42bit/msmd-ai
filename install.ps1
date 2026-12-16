@@ -12,14 +12,17 @@
 # Run it again any time to update MSMD.
 #
 # Options, set before running (e.g.  $env:MSMD_NO_START = "1"; irm ... | iex):
-#   MSMD_SOURCE    what to install (default: msmd-ai from PyPI). Can be a URL to a
-#                  .zip of the source, e.g. a GitHub branch download.
+#   MSMD_SOURCE    what to install (default: msmd-ai from PyPI, or the main branch on
+#                  GitHub if PyPI doesn't have it). Can be a URL to a .zip of the
+#                  source, e.g. a GitHub branch download.
 #   MSMD_NO_START  set to 1 to install without starting MSMD.
 
 # Not "Stop": in Windows PowerShell 5.1 that turns anything uv prints to stderr into a fatal
 # error. Each step checks $LASTEXITCODE (or uses -ErrorAction Stop) instead.
 $ErrorActionPreference = "Continue"
 $Source = if ($env:MSMD_SOURCE) { $env:MSMD_SOURCE } else { "msmd-ai" }
+# If msmd-ai can't be installed from PyPI (e.g. not published yet), use the newest code on GitHub.
+$FallbackSource = "https://github.com/Yuvi42bit/msmd-ai/archive/refs/heads/main.zip"
 $MinPython = "3.10"
 $NewPython = "3.12"
 
@@ -74,6 +77,11 @@ function Install-Msmd {
     # 3. MSMD, with the msmd command on PATH
     Say "Installing MSMD from $Source..."
     & uv tool install --upgrade --force --python ">=$MinPython" $Source
+    if ($LASTEXITCODE -ne 0 -and -not $env:MSMD_SOURCE) {
+        Say "Couldn't get MSMD from PyPI; installing the newest version from GitHub instead..."
+        $Source = $FallbackSource
+        & uv tool install --upgrade --force --python ">=$MinPython" $Source
+    }
     if ($LASTEXITCODE -ne 0) { Fail "couldn't install MSMD from $Source." }
 
     & uv tool update-shell 2>$null | Out-Null   # adds uv's command folder to your PATH for new windows
