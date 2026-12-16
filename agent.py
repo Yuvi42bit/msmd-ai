@@ -22,12 +22,14 @@ import time
 
 import requests
 
-from config import CHAT_MODEL, OPENROUTER_URL, SUMMARY_MODEL, auth_headers
+from config import CHAT_MODEL, CHAT_PROVIDER, OPENROUTER_URL, SUMMARY_MODEL, auth_headers
 from prompt import SYSTEM_PROMPT
 from tools import MAX_WAIT_MS, TOOLS
 
-REASONING_EFFORT = "medium"   # none / low / medium / high: higher is slower but more careful
-REASONING_SUMMARY = "auto"    # ask for a readable summary of the thinking (shown in the pop-up)
+REASONING_EFFORT = "none"     # none / low / medium / high: higher is slower but more careful.
+                              # Terra thinks for only ~15 tokens per step even on "medium",
+                              # so "none" is fastest and steps come out the same.
+REASONING_SUMMARY = "auto"    # readable summary of the thinking for the pop-up (unused with "none")
 REQUEST_TIMEOUT = 90
 
 KEEP_SCREENSHOTS = 1          # only the newest screenshot is sent; older steps keep their
@@ -70,7 +72,9 @@ def call_openrouter(messages, on_delta=None, cancel=None):
             "messages": messages,
             "tools": TOOLS,
             "tool_choice": "auto",
-            "reasoning": {"effort": REASONING_EFFORT, "summary": REASONING_SUMMARY},
+            "reasoning": ({"effort": "none"} if REASONING_EFFORT == "none"
+                          else {"effort": REASONING_EFFORT, "summary": REASONING_SUMMARY}),
+            "provider": CHAT_PROVIDER,
             "stream": True,
         },
         timeout=REQUEST_TIMEOUT,
