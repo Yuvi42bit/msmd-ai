@@ -2,7 +2,7 @@
 
 import os
 
-VERSION = "1.0 (MVP)"
+VERSION = "1.0.1 (MVP)"
 
 from dotenv import load_dotenv
 
