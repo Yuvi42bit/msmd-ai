@@ -84,13 +84,6 @@ class OpenRouterError(RuntimeError):
         self.status = status
 
 
-def mask(key):
-    """sk-or-v1-abcd...wxyz: enough to recognise the key, not enough to use it."""
-    if len(key) <= 16:
-        return key[:4] + "..."
-    return f"{key[:12]}...{key[-4:]}"
-
-
 def _ask(prompt, cancelled="No API key, so MSMD can't start."):
     try:
         return input(prompt)
@@ -188,7 +181,7 @@ def key_command():
         return 0
 
     where = key_file() if saved else "the OPENROUTER_API_KEY environment variable (or .env)"
-    print(f"Current OpenRouter API key: {mask(key)}")
+    print(f"Current OpenRouter API key: {key}")
     print(f"  stored in: {where}")
     status = check_key(key)
     if status == "invalid":
