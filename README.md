@@ -132,8 +132,11 @@ You can send a message at any time, and the bot reacts right away, whatever it's
    `hold`, `release`, `scroll`, `click_element`, `wait_for` or `wait`. Each step runs the
    moment it has streamed in; `tools.py` scales the coordinates back to real screen pixels and
    carries it out. If a step fails or you interrupt, the rest are skipped.
-4. The step results go back as one `tool` message, then a fresh screenshot is taken, and the
-   loop repeats until the model replies without an `actions` call.
+4. The step results go back as one `tool` message. Once the screen has stopped changing (checked
+   with tiny thumbnails, 0.15-0.5 s), a fresh screenshot is taken and the loop repeats until the
+   model replies without an `actions` call, or sets `done` on a batch that finishes the task (the
+   task then ends with no extra turn, as long as every step worked). Text of 20+ characters is
+   pasted through the clipboard instead of typed; your clipboard text is put back afterwards.
 
 Only the 3 newest screenshots are kept in the history to save tokens.
 
@@ -145,6 +148,7 @@ Where things are:
 | `agent.py` | The agent loop (reasoning effort and other settings at the top) |
 | `prompt.py` | The system prompt |
 | `tools.py` | Tool schemas and the mouse/keyboard code |
+| `clipboard.py` | Plain-text clipboard access, for pasting long text |
 | `screen.py` | Screenshots (size setting at the top) |
 | `dictate.py` | Voice input |
 | `hotkeys.py` | The global Shift / Shift+P hook |

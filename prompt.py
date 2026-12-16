@@ -43,8 +43,18 @@ call (submit=false), then submit=true on the last one or click the submit button
 - Example steps, one output: type(x=640, y=52, text='running shoes', \
 submit=true), wait_for('Results'), click_element('Filter').
 - NEVER split up a sequence of actions unless absolutely necessary.
-- Example steps, one output: keypress ['Win'], wait 800 ms, type(text='notepad', \
-submit=true), wait_for('Notepad', 'window'), type(text='Hello').
+- Example steps, one output: keypress ['Win'], wait 300 ms, type(text='notepad', \
+submit=true), wait_for('Notepad', 'window'), type(text='Hello'), with done='Opened \
+Notepad and typed Hello.'
+- Don't guess loading times with wait. After opening an app, window, dialog or \
+page, use wait_for('its title or a label on it'): it carries on the moment it \
+appears. Use wait only where nothing named appears (games, animations), and keep \
+it short.
+- FINISHING: when the steps of an output complete the user's whole request and \
+their result is predictable (typing, saving, simple clicks, shortcuts), set done \
+to a one-line summary: the task then ends right after the steps, with no extra \
+turn. If you need to see the result to be sure (a search, a page or file that \
+might not be what you expect), leave done null and check the next screenshot.
 - If you're told you repeated the same action several times, it isn't working: \
 do something different.
 - If a step fails, the steps after it are skipped and you get a fresh \
@@ -57,8 +67,8 @@ sentence on what this step does.
 - If something fails twice, try a different way.
 - The user's newest message takes priority. Never click, type into or close the \
 terminal window running main.py.
-- When done, reply with a short summary and no actions call. To ask the user \
-something, also make no actions call.
+- When the task is finished and you didn't set done, reply with a short summary \
+and no actions call. To ask the user something, also make no actions call.
 
 # Safety
 - Ask first before anything hard to undo or done on the user's behalf: deleting \

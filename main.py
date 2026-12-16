@@ -20,7 +20,7 @@ import time
 from agent import Agent
 from config import CHAT_MODEL, VERSION
 from hotkeys import start_hotkeys
-from screen import capture, make_dpi_aware
+from screen import capture, make_dpi_aware, screen_signature
 from tools import Computer
 
 SHOW_OVERLAY = True   # the pop-up at the top of the screen (only you see it)
@@ -229,7 +229,7 @@ def main():
     import ctypes
     terminal = ctypes.windll.user32.GetForegroundWindow()  # the window you started main.py from
 
-    agent = Agent(Computer(), capture)
+    agent = Agent(Computer(), capture, screen_signature=screen_signature)
     console = Console(agent)
     threading.Thread(target=agent.run, daemon=True).start()
 

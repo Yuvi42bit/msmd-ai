@@ -11,6 +11,8 @@ shown. Computer.run() converts them to real screen pixels.
 import threading
 import time
 
+import clipboard
+
 
 def tool(name, description, /, **params):
     """A strict-mode function schema. A parameter is a JSON-schema dict; every
@@ -183,7 +185,8 @@ TOOLS = [{
         "description": (
             "Do actions on the computer, in order. Put EVERY action you can predict for "
             "this turn into steps (often 3 to 8): you get a new screenshot only after all "
-            "of them have run. If a step fails, the steps after it are skipped."),
+            "of them have run. If a step fails, the steps after it are skipped. Set done "
+            "when these steps finish the whole task, so it ends without another look."),
         "strict": True,
         "parameters": {
             "type": "object",
@@ -191,8 +194,15 @@ TOOLS = [{
                 "type": "array",
                 "items": {"anyOf": [_step_schema(t) for t in STEP_TOOLS]},
                 "description": "The actions to run, in order.",
+            }, "done": {
+                "type": ["string", "null"],
+                "description": (
+                    "null, unless these steps finish the user's whole request and their "
+                    "result is predictable (typing, saving, simple clicks): then a one-line "
+                    "summary for the user, and the task ends right after the steps, with "
+                    "no new screenshot. It is ignored if any step fails."),
             }},
-            "required": ["steps"],
+            "required": ["steps", "done"],
             "additionalProperties": False,
         },
     },
@@ -205,6 +215,8 @@ DRAG_STEPS = 20
 TYPE_CHUNK = 8          # check whether the user wants it to stop every this many characters
 TYPE_DELAY = 0.01       # seconds between characters, so fast typing doesn't come out garbled
 FOCUS_DELAY = 0.15      # seconds after type() clicks a field, so it has focus before the first key
+PASTE_MIN_CHARS = 20    # longer text is pasted through the clipboard instead of typed key by key
+PASTE_SETTLE = 0.3      # seconds the app gets to read the clipboard before it's put back
 
 
 def _normalize(name):
@@ -306,6 +318,16 @@ class Computer:
             self.mouse.click(self.buttons["left"], 1)
             time.sleep(FOCUS_DELAY)
             done.append(f"clicked ({x}, {y})")
+        # Long text is pasted (Ctrl+V), which is instant, unless it has line
+        # breaks (typed, they press Enter) or the clipboard can't be used.
+        if len(text) >= PASTE_MIN_CHARS and "\n" not in text and self._paste(text):
+            done.append(f"pasted {len(text)} characters")
+            if submit:
+                time.sleep(0.05)
+                self.keyboard.press(self.keys["enter"])
+                self.keyboard.release(self.keys["enter"])
+                done.append("pressed Enter")
+            return ", ".join(done)
         # pynput types each character as Unicode input and turns \n into Enter.
         # One character at a time with a tiny pause between them: sent all at
         # once, some apps drop or reorder keys. Every TYPE_CHUNK characters it
@@ -322,6 +344,33 @@ class Computer:
             self.keyboard.release(self.keys["enter"])
             done.append("pressed Enter")
         return ", ".join(done)
+
+    def _paste(self, text):
+        """Paste `text` with Ctrl+V and put the user's clipboard text back
+        afterwards. Returns False, having done nothing, when the clipboard
+        holds something other than text (an image, copied files) that we
+        couldn't put back, or can't be used: then the caller types instead."""
+        try:
+            previous = clipboard.get_text_if_only_text()
+            clipboard.set_text(text)
+        except Exception:
+            return False
+        ctrl = self.keys["control"]
+        self.keyboard.press(ctrl)
+        try:
+            self.keyboard.press("v")
+            self.keyboard.release("v")
+        finally:
+            self.keyboard.release(ctrl)
+        time.sleep(PASTE_SETTLE)  # the app reads the clipboard after the keys arrive
+        try:
+            if previous:
+                clipboard.set_text(previous)
+            else:
+                clipboard.clear()
+        except Exception:
+            pass  # the text was pasted; only the old clipboard couldn't be restored
+        return True
 
     def keypress(self, shot, keys):
         if not keys:

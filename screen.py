@@ -117,3 +117,16 @@ def capture():
         left=monitor["left"], top=monitor["top"],
         screen_width=shot.size[0], screen_height=shot.size[1], cursor=cursor,
     )
+
+
+SIGNATURE_SIZE = (64, 36)  # a tiny thumbnail is enough to see whether the screen is still changing
+
+
+def screen_signature():
+    """A tiny grayscale thumbnail of the main monitor (bytes), cheap to take
+    every few milliseconds. Two that match mean the screen has settled."""
+    with mss.mss() as sct:
+        monitor = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
+        shot = sct.grab(monitor)
+    image = Image.frombytes("RGB", shot.size, shot.rgb).convert("L")
+    return image.resize(SIGNATURE_SIZE, Image.BILINEAR).tobytes()

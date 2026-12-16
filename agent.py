@@ -51,7 +51,11 @@ SUMMARY_PROMPT = (
 )
 SUMMARY_MARK = "(Summary of earlier requests, all handled before the latest one)"
 MAX_TASK_LOG_LINES = 60       # the current task's shortened log keeps this many newest lines
-SETTLE_SECONDS = 0.5          # let the screen update after actions before the next screenshot
+SETTLE_SECONDS = 0.5          # after actions, wait at most this long for the screen to stop
+                              # changing before the next screenshot
+SETTLE_MIN_SECONDS = 0.15     # ...and at least this long, so a slow app has a moment to react
+SETTLE_POLL = 0.05            # how often to look while waiting
+SETTLE_TOLERANCE = 1.0        # average change per thumbnail pixel (0-255) that still counts as still
 MAX_STEPS_PER_MESSAGE = 60    # pause and check in after this many model turns without a user message
 MAX_API_FAILURES = 3
 REPEAT_LIMIT = 3              # warn the model after this many turns in a row with the same actions
@@ -175,9 +179,12 @@ def summarize_openrouter(history):
 
 class Agent:
     def __init__(self, computer, capture, call_model=call_openrouter,
-                 summarize=summarize_openrouter):
+                 summarize=summarize_openrouter, screen_signature=None):
         self.computer = computer
         self.capture = capture
+        # screen_signature() -> bytes, a tiny thumbnail used to see when the
+        # screen has settled after actions. None: always wait SETTLE_SECONDS.
+        self.screen_signature = screen_signature
         self.call_model = call_model
         self.summarize = summarize
 
@@ -365,11 +372,23 @@ class Agent:
         self._set_state("acting")
 
         if results is None:
-            self._run_tool_calls(tool_calls, shot)
+            state = self._run_tool_calls(tool_calls, shot)
+            done = None if state["interrupted"] or state["failed"] else _call_done(tool_calls)
         else:
             self.messages.extend(results)
+            done = message.get("done")
         self._check_repeats(tool_calls)
-        settled_at = time.time() + SETTLE_SECONDS
+        if done and self.interruption() is None:
+            # The model said these steps finish the task and they all worked:
+            # end now instead of spending another turn looking at the result.
+            self.messages.append({"role": "assistant", "content": done})
+            self.emit("done", text=done, tools=0)
+            self.busy = False
+            self.release_held("the task is done")
+            self._released_note = ""
+            self._set_state("idle")
+            return
+        acted_at = time.time()
         self.steps_since_user += 1
         if self.steps_since_user >= MAX_STEPS_PER_MESSAGE:
             self.manual_pause.set()
@@ -379,7 +398,28 @@ class Agent:
         # While the screen settles, get the history ready, so the next step
         # only has to take the screenshot and send it.
         self._prepare_history()
-        time.sleep(max(0.0, settled_at - time.time()))
+        self._wait_for_screen(acted_at)
+
+    def _wait_for_screen(self, acted_at):
+        """Wait until the screen has stopped changing after the actions (two
+        thumbnails in a row match), but at least SETTLE_MIN_SECONDS and at
+        most SETTLE_SECONDS after `acted_at`."""
+        latest = acted_at + SETTLE_SECONDS
+        if self.screen_signature is None:
+            time.sleep(max(0.0, latest - time.time()))
+            return
+        previous = None
+        while time.time() < latest:
+            try:
+                current = self.screen_signature()
+            except Exception:
+                time.sleep(max(0.0, latest - time.time()))
+                return
+            if (previous is not None and time.time() >= acted_at + SETTLE_MIN_SECONDS
+                    and _same_screen(previous, current)):
+                return
+            previous = current
+            time.sleep(SETTLE_POLL)
 
     def _prepare_history(self):
         """Work for the next request that doesn't need the new screenshot: put
@@ -454,18 +494,23 @@ class Agent:
         if ran:
             if "error" in result:
                 self.notice(f"[the answer was cut off after some steps ran: {result['error']}]")
-            calls, results = [], []
+            # `done` only counts when the whole answer arrived and every step worked.
+            complete = "error" not in result and not cancel.is_set()
+            calls, results, done = [], [], None
             for index in sorted(ran):
                 entry = ran[index]
                 call_id = entry["call"]["id"]
+                done = _call_done([entry["call"]]) if complete else None
                 # Store only the steps that were handed over, as valid JSON, even
                 # if the stream stopped partway through this call.
                 calls.append({"id": call_id, "type": "function", "function": {
-                    "name": ACTIONS_TOOL, "arguments": json.dumps({"steps": entry["steps"]})}})
+                    "name": ACTIONS_TOOL,
+                    "arguments": json.dumps({"steps": entry["steps"], "done": done})}})
                 results.append({"role": "tool", "tool_call_id": call_id,
                                 "content": "\n".join(entry["lines"])})
             message = result.get("message") or {}
-            return {"content": message.get("content"), "tool_calls": calls, "results": results}
+            return {"content": message.get("content"), "tool_calls": calls, "results": results,
+                    "done": done}
         if "error" in result:
             raise result["error"]
         return result["message"]
@@ -492,7 +537,8 @@ class Agent:
 
     def _run_tool_calls(self, tool_calls, shot):
         """Run each call's steps and add one tool message per call (the API
-        requires an answer for every tool_call_id, even the ones we skip)."""
+        requires an answer for every tool_call_id, even the ones we skip).
+        Returns the shared state: whether a step was interrupted or failed."""
         state = {"interrupted": None, "failed": None}
         for call in tool_calls:
             steps = _call_steps(call)
@@ -502,6 +548,7 @@ class Agent:
                 lines = [f"{n}. {self._run_step(step, shot, state)}" for n, step in enumerate(steps, 1)]
             self.messages.append({"role": "tool", "tool_call_id": call.get("id"),
                                   "content": "\n".join(lines) or "No steps were given."})
+        return state
 
     def _run_step(self, step, shot, state):
         """Run one step and return "tool: result" for the model. `state` is
@@ -673,6 +720,26 @@ def _call_steps(call):
     if fn.get("name") != ACTIONS_TOOL or not isinstance(args, dict) or not isinstance(args.get("steps"), list):
         return None
     return args["steps"]
+
+
+def _call_done(tool_calls):
+    """The last call's `done` summary, or None."""
+    if not tool_calls:
+        return None
+    try:
+        args = json.loads(tool_calls[-1].get("function", {}).get("arguments") or "{}")
+    except json.JSONDecodeError:
+        return None
+    done = args.get("done") if isinstance(args, dict) else None
+    return done.strip() if isinstance(done, str) and done.strip() else None
+
+
+def _same_screen(a, b):
+    """True when two screen thumbnails are the same, give or take a blinking
+    text cursor or a little noise."""
+    if len(a) != len(b) or not a:
+        return False
+    return sum(abs(x - y) for x, y in zip(a, b)) / len(a) <= SETTLE_TOLERANCE
 
 
 def _actions(tool_calls):
