@@ -18,6 +18,7 @@ import threading
 import time
 
 from agent import Agent
+from apikey import ensure_api_key
 from config import CHAT_MODEL, VERSION
 from hotkeys import start_hotkeys
 from screen import capture, make_dpi_aware, screen_signature
@@ -225,6 +226,7 @@ def make_dictation(console, overlay=None):
 def main():
     if sys.platform != "win32":
         sys.exit("This bot runs on Windows.")
+    ensure_api_key()  # asks for a key (and saves it) if there's no working one; checks the balance
     make_dpi_aware()  # before anything touches the screen or the mouse
     import ctypes
     terminal = ctypes.windll.user32.GetForegroundWindow()  # the window you started main.py from

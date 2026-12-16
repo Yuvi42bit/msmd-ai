@@ -22,5 +22,5 @@ dependencies = [
 msmd = "main:main"
 
 [tool.setuptools]
-py-modules = ["main", "agent", "config", "dictate", "hotkeys", "mascot",
+py-modules = ["main", "agent", "apikey", "config", "dictate", "hotkeys", "mascot",
               "overlay", "prompt", "screen", "tools", "uia", "clipboard"]

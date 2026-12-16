@@ -19,6 +19,7 @@ import wave
 
 import requests
 
+from apikey import explain_http_error
 from config import OPENROUTER_URL, WHISPER_MODEL, auth_headers
 
 LANGUAGE = "en"          # skips language detection; None = automatic
@@ -123,7 +124,7 @@ def transcribe(wav_bytes, retries=0):
             time.sleep(RETRY_SECONDS * (attempt + 1))
             continue
         if response.status_code >= 400:
-            raise RuntimeError(f"HTTP {response.status_code}: {response.text[:300]}")
+            raise RuntimeError(explain_http_error(response.status_code, response.text[:300]))
         return (response.json().get("text") or "").strip()
 
 

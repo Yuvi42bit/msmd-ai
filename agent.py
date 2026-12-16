@@ -23,6 +23,7 @@ import time
 
 import requests
 
+from apikey import explain_http_error
 from config import CHAT_MODEL, CHAT_PROVIDER, OPENROUTER_URL, SUMMARY_MODEL, auth_headers
 from prompt import SYSTEM_PROMPT
 from tools import ACTIONS_TOOL, MAX_WAIT_MS, TOOLS
@@ -126,7 +127,7 @@ def call_openrouter(messages, on_delta=None, cancel=None, on_tool_update=None):
     )
     with response:
         if response.status_code >= 400:
-            raise RuntimeError(f"HTTP {response.status_code}: {response.text[:500]}")
+            raise RuntimeError(explain_http_error(response.status_code, response.text[:500]))
         content = []
         calls = {}  # index -> {"id", "type", "function": {"name", "arguments"}}
         for raw in response.iter_lines():
@@ -177,7 +178,7 @@ def summarize_openrouter(history):
         timeout=REQUEST_TIMEOUT,
     )
     if response.status_code >= 400:
-        raise RuntimeError(f"HTTP {response.status_code}: {response.text[:300]}")
+        raise RuntimeError(explain_http_error(response.status_code, response.text[:300]))
     text = (response.json()["choices"][0]["message"].get("content") or "").strip()
     if not text:
         raise RuntimeError("empty summary")

@@ -48,11 +48,14 @@
 pip install -r requirements.txt
 ```
 
-Put your OpenRouter key in a `.env` file in this folder:
+The first time you run MSMD it asks for your OpenRouter API key, with a link to
+https://openrouter.ai/settings/keys where you can make one. Paste it and it's checked and saved
+to `API-key.txt` in your user folder (`%APPDATA%\MSMD\API-key.txt`), so you only do this once
+per computer. If the key stops working, MSMD asks for a new one. If your balance is under $0.25
+it asks you to add credits at https://openrouter.ai/settings/credits first (or type `skip`).
 
-```
-OPENROUTER_API_KEY=sk-or-...
-```
+You can also set the key yourself, as the `OPENROUTER_API_KEY` environment variable or in a
+`.env` file in this folder (`OPENROUTER_API_KEY=sk-or-...`); a working one is used first.
 
 ## Run
 
@@ -151,6 +154,7 @@ Where things are:
 | `prompt.py` | The system prompt |
 | `tools.py` | Tool schemas and the mouse/keyboard code |
 | `clipboard.py` | Plain-text clipboard access, for pasting long text |
+| `apikey.py` | Asks for and saves the OpenRouter API key, and checks the balance |
 | `screen.py` | Screenshots (size setting at the top) |
 | `dictate.py` | Voice input |
 | `hotkeys.py` | The global Shift / Shift+P hook |
