@@ -146,7 +146,7 @@ class OverlayState:
         elif self.state == "error":
             key, status = "error", "Couldn't reach the model - see the terminal"
         else:
-            key, status = "idle", "Ready - hold Shift to talk, or type in the terminal"
+            key, status = "idle", "Hi! I am MSMD. I can control your computer."
 
         reasoning = ""
         if self.voice and self.voice_text:
