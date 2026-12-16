@@ -98,6 +98,7 @@ class OverlayState:
         self.voice_text = ""       # what's been heard so far while dictating
         self.thinking_since = 0.0
         self.last_change = time.time()
+        self.started = False       # the bot has done something: stop showing the greeting
 
     def handle(self, kind, data):
         self.last_change = time.time()
@@ -115,6 +116,8 @@ class OverlayState:
             self.reply = data.get("text") or self.reply
             self.reasoning = ""
         elif kind == "status":
+            if data.get("state") != "idle":
+                self.started = True
             if data.get("state") == "thinking" and self.state != "thinking":
                 self.thinking_since = time.time()
             self.state = data.get("state", self.state)
@@ -146,7 +149,8 @@ class OverlayState:
         elif self.state == "error":
             key, status = "error", "Couldn't reach the model - see the terminal"
         else:
-            key, status = "idle", "Hi! I am MSMD. I can control your computer."
+            key, status = "idle", ("Ready - hold Shift to talk, or type in the terminal"
+                                   if self.started else "Hi! I am MSMD. I can control your computer.")
 
         reasoning = ""
         if self.voice and self.voice_text:
