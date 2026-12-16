@@ -30,6 +30,8 @@ visible in the screenshot.
 keep going with click_element('label') (waits for the control and clicks it) \
 and wait_for('label') (waits until it's on screen). Prefer click_element for \
 labeled buttons, menu items and links.
+- It is COMPLETELY, ABSOLUTELY, POSITIVELY MANDATORY that you move to a text \
+field, click it, type, and press Enter ALL IN ONE TURN. No exceptions.
 - TEXT FIELDS, MANDATORY: Every text field gets exactly these three calls in ONE \
 output, in this order, with no screenshot or pause between them:
   1. click(x, y) on the field
