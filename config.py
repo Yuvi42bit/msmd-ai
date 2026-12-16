@@ -7,11 +7,11 @@ VERSION = "1.0 (MVP)"
 from dotenv import load_dotenv
 
 CHAT_MODEL = "openai/gpt-6.1-terra"
-# Which OpenRouter endpoint serves CHAT_MODEL. OpenRouter normally prefers the
-# cheapest one (terra's "flex" tier is half price but about 5x slower), so ask
-# for OpenAI's "fast" tier first: about half the time per step, at twice the
-# price. If it's down, OpenRouter falls back to the other endpoints.
-CHAT_PROVIDER = {"order": ["openai/fast"]}
+# Which OpenRouter endpoint serves CHAT_MODEL. "openai/flex" is terra's
+# cheapest tier (half the standard price) but the slowest; "openai/fast" is
+# about twice as fast per step at twice the standard price. If the chosen one
+# is down, OpenRouter falls back to the other endpoints.
+CHAT_PROVIDER = {"order": ["openai/flex"]}
 WHISPER_MODEL = "openai/whisper-large-v3-turbo"
 SUMMARY_MODEL = "mistralai/mistral-nemo"  # writes the short summary of old steps
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
