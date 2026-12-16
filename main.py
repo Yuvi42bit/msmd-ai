@@ -1,0 +1,253 @@
+"""Windows computer-use bot. Run:  python main.py
+
+Type an instruction and press Enter. The bot works on it and you can keep
+typing to steer it at any time.
+
+  Hold Shift   talk to the bot: hold Shift on its own, speak, release
+  Shift+P      pause / resume (anywhere; in this terminal, on an empty line)
+  Esc          throw away the line you're typing
+  /clear       forget the conversation and start fresh
+  /quit        exit (or Ctrl+C)
+
+While you're typing or talking the bot holds still, so it can't click away
+from this window mid-sentence. When you finish, it reads your message.
+"""
+
+import sys
+import threading
+import time
+
+from agent import Agent
+from config import CHAT_MODEL, VERSION
+from hotkeys import start_hotkeys
+from screen import capture, make_dpi_aware, screen_signature
+from tools import Computer
+
+SHOW_OVERLAY = True   # the pop-up at the top of the screen (only you see it)
+
+HELP = __doc__.split("\n\n", 1)[1].strip()
+
+
+class Console:
+    def __init__(self, agent):
+        self.agent = agent
+        self.lock = threading.Lock()
+        self.buffer = []          # what the user is typing
+        self.held_logs = []       # bot output that arrived while the user was typing
+        self.typing = False       # a line is open (set on the first key, cleared by Enter/Esc)
+        self.running = True
+        self.last_state = "idle"
+        agent.add_listener(self.on_event)
+
+    def on_event(self, kind, data):
+        """Print what the agent reports."""
+        if kind == "done" and data["text"]:
+            self.log(f"AI: {data['text']}")
+        elif kind == "tool":
+            args = ", ".join(f"{k}={v!r}" for k, v in data["args"].items() if v is not None)
+            self.log(f"  -> {data['name']}({args if len(args) <= 120 else args[:117] + '...'})")
+        elif kind == "notice":
+            self.log(data["text"])
+        elif kind == "status":
+            state = data["state"]
+            if state == "idle" and self.last_state != "idle":
+                self.log("[waiting for your next message]")
+            elif state == "replanning":
+                self.log("[got your message: re-planning]")
+            self.last_state = state
+
+    # --- output ---
+    def log(self, text):
+        with self.lock:
+            if self.typing:
+                self.held_logs.append(text)
+            else:
+                print(text, flush=True)
+
+    def _flush_held(self):
+        for text in self.held_logs:
+            print(text)
+        self.held_logs.clear()
+        sys.stdout.flush()
+
+    # --- pause ---
+    def toggle_pause(self):
+        agent = self.agent
+        if agent.manual_pause.is_set():
+            agent.manual_pause.clear()
+            if agent.busy or not agent.inbox.empty():
+                self.log("[resumed]")
+            else:
+                self.log("[resumed: nothing to do yet, type an instruction]")
+        else:
+            agent.manual_pause.set()
+            self.log("[paused: type to give instructions, Shift+P to resume]")
+
+    # --- input ---
+    def submit(self, line):
+        line = line.strip()
+        if not line:
+            return
+        command = line.lower()
+        if command in ("/quit", "/exit", "/q"):
+            self.running = False
+        elif command == "/clear":
+            self.agent.clear()
+            self.log("[conversation cleared]")
+        elif command in ("/help", "/?"):
+            self.log(HELP)
+        else:
+            self.agent.send(line)
+            if self.agent.manual_pause.is_set():
+                self.log("[queued: press Shift+P to start]")
+
+    def _start_typing(self):
+        self.typing = True
+        self.agent.hold("typing")
+        sys.stdout.write("> ")
+
+    def _stop_typing(self):
+        self.typing = False
+        self.buffer.clear()
+        self._flush_held()
+        self.agent.release("typing")
+
+    def read_keys(self):
+        """Read keys one at a time so Shift+P on an empty line can toggle the
+        pause, and so we know when the user starts typing."""
+        import msvcrt
+
+        while self.running:
+            if not msvcrt.kbhit():
+                time.sleep(0.02)
+                continue
+            ch = msvcrt.getwch()
+            if self.agent.acting.is_set():
+                continue  # the bot is pressing keys; don't treat them as the user's
+            if ch in ("\x00", "\xe0"):   # arrows, F-keys, etc.: ignore
+                msvcrt.getwch()
+                continue
+
+            if ch == "\x03":
+                raise KeyboardInterrupt
+
+            then = None  # something to do once the lock is released
+            with self.lock:
+                if ch == "\r":
+                    if self.typing:
+                        line = "".join(self.buffer)
+                        sys.stdout.write("\n")
+                        self._stop_typing()
+                        then = lambda: self.submit(line)
+                elif ch == "\x08":       # Backspace
+                    if self.buffer:
+                        self.buffer.pop()
+                        sys.stdout.write("\b \b")
+                elif ch == "\x1b":       # Esc
+                    if self.typing:
+                        sys.stdout.write("  [cancelled]\n")
+                        self._stop_typing()
+                elif ch == "P" and not self.typing:
+                    then = self.toggle_pause
+                elif ch.isprintable():
+                    if not self.typing:
+                        self._start_typing()
+                    self.buffer.append(ch)
+                    sys.stdout.write(ch)
+                sys.stdout.flush()
+            if then:
+                then()
+
+
+def start_overlay(agent):
+    """The pop-up at the top of the screen. Returns None if it can't start."""
+    try:
+        from overlay import Overlay
+        overlay = Overlay(agent).start()
+    except Exception as e:  # e.g. Python installed without tkinter
+        print(f"Pop-up off: {e}")
+        return None
+    if not overlay.excluded_from_capture:
+        print("Note: this Windows version can't hide the pop-up from screenshots, "
+              "so the AI will see it too (needs Windows 10 version 2004 or later).")
+    return overlay
+
+
+def make_dictation(console, overlay=None):
+    """Hold Shift to talk to the bot. Returns None if there's no mic or the
+    audio packages aren't installed."""
+    try:
+        from dictate import ShiftDictation
+    except ImportError as e:
+        print(f"Voice input off ({e}). Install it with: pip install sounddevice numpy")
+        return None
+
+    agent = console.agent
+    state = {"listening": False, "heard": False}
+    set_voice = overlay.set_voice if overlay else (lambda s: None)
+    set_voice_text = overlay.set_voice_text if overlay else None  # live transcript in the pop-up
+
+    def on_listening():
+        state.update(listening=True, heard=False)
+        set_voice("listening")
+        console.log("[listening... release Shift to send]")
+
+    def on_text(text):
+        state["heard"] = True
+        console.log(f"You (voice): {text}")
+        console.submit(text)
+
+    def on_done():
+        set_voice("")
+        agent.release("voice")  # after on_text, so the message is already queued
+        if state["listening"] and not state["heard"]:
+            console.log("[nothing sent]")
+        state["listening"] = False
+
+    try:
+        return ShiftDictation(
+            on_text=on_text,
+            on_press=lambda: agent.hold("voice"),  # hold still while Shift is down
+            on_listening=on_listening,
+            on_transcribing=lambda: set_voice("transcribing"),
+            on_partial=set_voice_text,
+            on_error=lambda e: console.log(f"[dictation error] {e}"),
+            on_done=on_done,
+        )
+    except ImportError as e:  # sounddevice / numpy are imported when the mic opens
+        print(f"Voice input off ({e}). Install it with: pip install -r requirements.txt")
+        return None
+    except Exception as e:  # e.g. no microphone
+        print(f"Voice input off: {e}")
+        return None
+
+
+def main():
+    if sys.platform != "win32":
+        sys.exit("This bot runs on Windows.")
+    make_dpi_aware()  # before anything touches the screen or the mouse
+    import ctypes
+    terminal = ctypes.windll.user32.GetForegroundWindow()  # the window you started main.py from
+
+    agent = Agent(Computer(), capture, screen_signature=screen_signature)
+    console = Console(agent)
+    threading.Thread(target=agent.run, daemon=True).start()
+
+    overlay = start_overlay(agent) if SHOW_OVERLAY else None
+    start_hotkeys(on_pause=console.toggle_pause, dictation=make_dictation(console, overlay),
+                  terminal=terminal)
+
+    print(f"Computer-use bot v{VERSION}, using {CHAT_MODEL}. Type an instruction and press Enter.")
+    print("Hold Shift to talk, or type. Shift+P pauses/resumes. /help for more.\n")
+    try:
+        console.read_keys()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        agent.stop()
+        agent.release_held("the bot is closing")  # don't leave a key stuck down
+        print("\nBye.")
+
+
+if __name__ == "__main__":
+    main()

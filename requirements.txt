@@ -1,0 +1,8 @@
+requests
+mss
+pillow
+pynput
+python-dotenv
+sounddevice
+numpy
+comtypes

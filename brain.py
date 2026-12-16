@@ -3,7 +3,7 @@ import os
 import re
 import requests
 from systemprompt import systemprompt
-
+MODEL = "openai/gpt-6.1-terra"
 try:
     from dotenv import load_dotenv
 except ImportError:  # e.g. in the cloud, where there's no .env anyway
@@ -27,7 +27,7 @@ def _headers(key):
         headers["Authorization"] = f"Bearer {key}"
     return headers
 
-MODEL = "openai/gpt-6.1-terra"
+
 reasoning = "low"  # "none" turns reasoning off; for this model every other level behaves the same
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 

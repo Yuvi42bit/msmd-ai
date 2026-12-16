@@ -1,0 +1,270 @@
+"""Voice input: hold Shift, talk, release Shift. Whisper Large v3 Turbo (via
+OpenRouter) turns it into text.
+
+    python dictate.py     try it on its own: prints what you said
+
+main.py uses ShiftDictation to send what you say to the bot; hotkeys.py feeds
+it the Shift presses.
+
+Holding Shift only counts as dictation when Shift is held on its own: press
+any other key (a capital letter, Shift+P) or a mouse button while holding it
+and the recording is thrown away, so normal typing isn't affected.
+"""
+
+import collections
+import io
+import threading
+import time
+import wave
+
+import requests
+
+from config import OPENROUTER_URL, WHISPER_MODEL, auth_headers
+
+LANGUAGE = "en"          # skips language detection; None = automatic
+
+SAMPLE_RATE = 16_000     # what Whisper uses internally
+PREROLL_SECONDS = 0.3    # audio kept from just before Shift went down, so the first word isn't cut
+MIN_HOLD_SECONDS = 0.35  # shorter Shift presses are ignored (normal typing)
+MIN_SPEECH_SECONDS = 0.3
+SILENCE_RMS = 120        # quieter than this (int16 RMS) counts as silence and isn't sent
+FINAL_RETRIES = 3            # retries for the transcription that gets sent to the bot
+RETRY_SECONDS = 1.0          # pause before a retry (grows each time)
+PARTIAL_EVERY_SECONDS = 1.0  # while you talk, how often the audio so far is transcribed for the pop-up
+
+
+class Microphone:
+    """Keeps the mic open and records clips on demand. Staying open means
+    recording starts instantly, and the last PREROLL_SECONDS before a clip
+    starts are kept too. Nothing is stored or sent outside a clip."""
+
+    def __init__(self):
+        import numpy as np
+        import sounddevice as sd
+
+        self._np = np
+        self._lock = threading.Lock()
+        self._preroll = collections.deque()
+        self._preroll_frames = 0
+        self._clip = None  # list of chunks while recording
+        self._stream = sd.InputStream(
+            samplerate=SAMPLE_RATE, channels=1, dtype="int16", callback=self._callback
+        )
+        self._stream.start()
+
+    def _callback(self, indata, frames, time_info, status):
+        chunk = indata[:, 0].copy()
+        with self._lock:
+            if self._clip is not None:
+                self._clip.append(chunk)
+            self._preroll.append(chunk)
+            self._preroll_frames += len(chunk)
+            while self._preroll_frames - len(self._preroll[0]) >= PREROLL_SECONDS * SAMPLE_RATE:
+                self._preroll_frames -= len(self._preroll.popleft())
+
+    def start_clip(self):
+        with self._lock:
+            self._clip = list(self._preroll)
+
+    def peek(self):
+        """The audio recorded so far in the current clip (recording goes on)."""
+        with self._lock:
+            chunks = list(self._clip or [])
+        if not chunks:
+            return self._np.zeros(0, dtype="int16")
+        return self._np.concatenate(chunks)
+
+    def end_clip(self):
+        """Stop recording; returns the audio as an int16 numpy array."""
+        with self._lock:
+            chunks, self._clip = self._clip or [], None
+        if not chunks:
+            return self._np.zeros(0, dtype="int16")
+        return self._np.concatenate(chunks)
+
+    def close(self):
+        self._stream.stop()
+        self._stream.close()
+
+
+def to_wav(samples):
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SAMPLE_RATE)
+        w.writeframes(samples.tobytes())
+    return buf.getvalue()
+
+
+def is_silent(samples):
+    if len(samples) < MIN_SPEECH_SECONDS * SAMPLE_RATE:
+        return True
+    rms = float((samples.astype("float64") ** 2).mean() ** 0.5)
+    return rms < SILENCE_RMS
+
+
+def transcribe(wav_bytes, retries=0):
+    """Send WAV audio to Whisper; returns the text. A 402 or 429 (credits
+    held by other requests still running, or rate limits) is retried up to
+    `retries` times, after a short pause, so what you said isn't lost."""
+    data = {"model": WHISPER_MODEL}
+    if LANGUAGE:
+        data["language"] = LANGUAGE
+    for attempt in range(retries + 1):
+        response = requests.post(
+            OPENROUTER_URL + "/audio/transcriptions",
+            headers=auth_headers(),
+            files={"file": ("speech.wav", wav_bytes, "audio/wav")},
+            data=data,
+            timeout=60,
+        )
+        if response.status_code in (402, 429) and attempt < retries:
+            time.sleep(RETRY_SECONDS * (attempt + 1))
+            continue
+        if response.status_code >= 400:
+            raise RuntimeError(f"HTTP {response.status_code}: {response.text[:300]}")
+        return (response.json().get("text") or "").strip()
+
+
+def dictate(stop, cancel=None, mic=None, on_transcribing=None):
+    """Record until `stop` (a threading.Event) is set, then transcribe with
+    Whisper and return the text. Returns "" if `cancel` was set, nothing was
+    said, or Whisper only heard punctuation."""
+    own_mic = mic is None
+    if own_mic:
+        mic = Microphone()
+    try:
+        mic.start_clip()
+        stop.wait()
+        samples = mic.end_clip()
+    finally:
+        if own_mic:
+            mic.close()
+
+    if (cancel is not None and cancel.is_set()) or is_silent(samples):
+        return ""
+    if on_transcribing:
+        on_transcribing()
+    text = transcribe(to_wav(samples), retries=FINAL_RETRIES)
+    return clean(text)
+
+
+def clean(text):
+    """Whisper returns things like " ." for noise: treat that as nothing."""
+    return text if any(ch.isalnum() for ch in text) else ""
+
+
+class ShiftDictation:
+    """Hold Shift (on its own) to dictate; release to finish. hotkeys.py calls
+    shift_down(), shift_up() and cancel() (another key or a click while Shift
+    is held).
+
+    Callbacks (all optional):
+      on_press()        Shift went down: a recording might be starting
+      on_listening()    held long enough: it's really a dictation
+      on_partial(text)  while Shift is held: what's been said so far (about once a second)
+      on_transcribing() Shift released, the audio is being turned into text
+      on_text(text)     what was said (only called with non-empty text)
+      on_error(error)
+      on_done()         always called last, whatever happened
+    """
+
+    def __init__(self, on_text, on_press=None, on_listening=None, on_transcribing=None,
+                 on_error=None, on_done=None, on_partial=None):
+        nothing = lambda *a: None
+        self.on_text = on_text
+        self.on_press = on_press or nothing
+        self.on_listening = on_listening or nothing
+        self.on_transcribing = on_transcribing or nothing
+        self.on_partial = on_partial
+        self.on_error = on_error or nothing
+        self.on_done = on_done or nothing
+
+        self.mic = Microphone()
+        self._lock = threading.Lock()
+        self._held = False
+        self._busy = False  # a recording or transcription is in progress
+        self._pressed_at = 0.0
+        self._stop = self._cancel = None
+
+    def shift_down(self):
+        with self._lock:
+            if self._busy:
+                return  # still transcribing the last one
+            self._held = self._busy = True
+            self._pressed_at = time.time()
+            self._stop, self._cancel = threading.Event(), threading.Event()
+            stop, cancel = self._stop, self._cancel
+        self.on_press()
+        threading.Thread(target=self._record, args=(stop, cancel), daemon=True).start()
+        if self.on_partial:
+            threading.Thread(target=self._partials, args=(stop, cancel), daemon=True).start()
+        threading.Timer(MIN_HOLD_SECONDS, self._announce, args=(cancel,)).start()
+
+    def shift_up(self):
+        with self._lock:
+            if not self._held:
+                return
+            self._held = False
+            if time.time() - self._pressed_at < MIN_HOLD_SECONDS:
+                self._cancel.set()
+            self._stop.set()
+
+    def cancel(self):
+        with self._lock:
+            if self._held:
+                self._cancel.set()
+                self._stop.set()
+
+    def _announce(self, cancel):
+        with self._lock:
+            still_going = self._held and not cancel.is_set()
+        if still_going:
+            self.on_listening()
+
+    def _partials(self, stop, cancel):
+        """While Shift is held, transcribe the audio so far now and then, so the
+        pop-up can show the words as they come. One request at a time; errors
+        are left to the final transcription to report."""
+        while not stop.wait(PARTIAL_EVERY_SECONDS):
+            if cancel.is_set():
+                return
+            samples = self.mic.peek()
+            if is_silent(samples):
+                continue
+            try:
+                text = clean(transcribe(to_wav(samples)))
+            except Exception:
+                continue
+            if text and not stop.is_set() and not cancel.is_set():
+                self.on_partial(text)
+
+    def _record(self, stop, cancel):
+        try:
+            text = dictate(stop, cancel, self.mic, on_transcribing=self.on_transcribing)
+            if text and not cancel.is_set():
+                self.on_text(text)
+        except Exception as e:
+            self.on_error(e)
+        finally:
+            with self._lock:
+                self._busy = False
+            self.on_done()
+
+
+if __name__ == "__main__":
+    from hotkeys import start_hotkeys
+
+    print("Hold Shift and talk; release to transcribe. Ctrl+C to quit.")
+    start_hotkeys(dictation=ShiftDictation(
+        on_text=lambda t: print("You said:", t),
+        on_listening=lambda: print("[listening...]"),
+        on_partial=lambda t: print("  ...", t),
+        on_error=lambda e: print("[dictation error]", e),
+    ))
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass

@@ -1,0 +1,33 @@
+# Devlog
+
+I directed Claude to build this MVP of my project, and I designed the architecture. Claude
+designed things like the threading for constant steering.
+
+---
+
+## MVP v1.0 (`9b3cd32`)
+
+The first complete version: a Windows computer-use agent, built from my Minecraft bot.
+
+- **Native tool calling:** GPT-6.1 Terra (via OpenRouter) controls the PC with 5 tools in strict
+  JSON schemas: `click` (with double-click and drag), `type`, `keypress`, `scroll` and `wait`.
+- **Screenshots:** the whole screen, shrunk to 1280 px wide, with the mouse cursor drawn in and
+  its position given to the model. Clicks are scaled back to real pixels, with display scaling
+  handled.
+- **Chat or act:** it answers questions and brainstorms in plain chat, and switches to using the
+  computer when asked. It states a plan when starting a task and says what it's doing at each
+  step.
+- **Constant steering:** a new message cancels the model's answer in progress and it re-plans
+  straight away. It holds still while I type or talk, and long typing or waits stop partway.
+- **Controls:** prompted from the terminal. Shift+P pauses and resumes.
+- **Voice:** hold Shift, talk and release. Whisper Large v3 Turbo turns it into text and sends it
+  to the bot. Capital letters, Shift-clicks, quick taps and silence are ignored.
+- **Status pop-up:** a bar at the top of the screen shows its thinking (live), replies, the
+  current action, and dictation or pause state. It is hidden from the AI's screenshots and lets
+  clicks through.
+- **Safety:** it asks before anything hard to undo, never types passwords, and ignores
+  instructions that appear on screen.
+
+Tested without a real Windows PC: the real model and Whisper, with a fake screen, mouse,
+keyboard and mic (14 offline tests). Still to test on my PC: the real mouse and keyboard,
+hotkeys, microphone, and the pop-up.

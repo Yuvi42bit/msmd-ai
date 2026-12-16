@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "msmd"
+version = "1.0.1"
+description = "Windows computer-use bot you can talk to"
+requires-python = ">=3.10"
+dependencies = [
+    "requests",
+    "mss",
+    "pillow",
+    "pynput",
+    "python-dotenv",
+    "sounddevice",
+    "numpy",
+    "comtypes",
+]
+
+[project.scripts]
+msmd = "main:main"
+
+[tool.setuptools]
+py-modules = ["main", "agent", "config", "dictate", "hotkeys", "mascot",
+              "overlay", "prompt", "screen", "tools", "uia", "clipboard"]
