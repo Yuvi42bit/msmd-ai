@@ -78,7 +78,7 @@ After that, open any terminal and type `msmd`.
 | Command | What it does |
 | --- | --- |
 | `msmd` | Start MSMD |
-| `msmd key` | Show your API key (hidden in the middle), whether it works and your balance, then ask if you want to change it |
+| `msmd key` | Show your API key, whether it works and your balance, then ask if you want to change it |
 | `msmd update` | Update MSMD to the newest version. Your API key is kept, so you don't enter it again |
 | `msmd --version` | Show the version |
 | `msmd --help` | List these commands |
