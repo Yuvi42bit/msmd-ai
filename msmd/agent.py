@@ -23,10 +23,10 @@ import time
 
 import requests
 
-from apikey import explain_http_error
-from config import CHAT_MODEL, CHAT_PROVIDER, OPENROUTER_URL, SUMMARY_MODEL, auth_headers
-from prompt import SYSTEM_PROMPT
-from tools import ACTIONS_TOOL, MAX_WAIT_MS, TOOLS
+from .apikey import explain_http_error
+from .config import CHAT_MODEL, CHAT_PROVIDER, OPENROUTER_URL, SUMMARY_MODEL, auth_headers
+from .prompt import SYSTEM_PROMPT
+from .tools import ACTIONS_TOOL, MAX_WAIT_MS, TOOLS
 
 REASONING_EFFORT = "minimal"  # none / minimal / low / medium / high: higher is slower but more
                               # careful. Terra thinks for only ~15 tokens per step even on

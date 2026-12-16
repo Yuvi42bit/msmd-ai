@@ -14,7 +14,7 @@ import os
 
 import requests
 
-from config import OPENROUTER_URL
+from .config import OPENROUTER_URL
 
 KEYS_URL = "https://openrouter.ai/settings/keys"
 CREDITS_URL = "https://openrouter.ai/settings/credits"

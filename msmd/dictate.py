@@ -19,8 +19,8 @@ import wave
 
 import requests
 
-from apikey import explain_http_error
-from config import OPENROUTER_URL, WHISPER_MODEL, auth_headers
+from .apikey import explain_http_error
+from .config import OPENROUTER_URL, WHISPER_MODEL, auth_headers
 
 LANGUAGE = "en"          # skips language detection; None = automatic
 
@@ -255,7 +255,7 @@ class ShiftDictation:
 
 
 if __name__ == "__main__":
-    from hotkeys import start_hotkeys
+    from .hotkeys import start_hotkeys
 
     print("Hold Shift and talk; release to transcribe. Ctrl+C to quit.")
     start_hotkeys(dictation=ShiftDictation(

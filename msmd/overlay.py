@@ -15,7 +15,7 @@ import queue
 import threading
 import time
 
-import mascot
+from . import mascot
 
 WIDTH = 640                 # at 100% display scaling
 TOP_MARGIN = 10

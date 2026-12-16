@@ -2,7 +2,9 @@
 
 import os
 
-VERSION = "1.0.1 (MVP)"
+from . import __version__
+
+VERSION = f"{__version__} (MVP)"
 
 from dotenv import load_dotenv
 
@@ -19,7 +21,8 @@ OPENROUTER_URL = "https://openrouter.ai/api/v1"
 # OPENROUTER_API_KEY from a .env file in this folder; a real environment
 # variable wins. With no key we send no Authorization header (in Claude Code
 # cloud a proxy adds it).
-load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
+# (.env sits in the project folder, one level up from this package.)
+load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env"))
 
 
 def auth_headers():
