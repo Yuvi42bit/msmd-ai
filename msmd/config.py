@@ -25,7 +25,38 @@ OPENROUTER_URL = "https://openrouter.ai/api/v1"
 load_dotenv(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env"))
 
 
+def key_file():
+    """Path of API-key.txt in the user's settings folder (%APPDATA%\\MSMD on
+    Windows). It's outside the install, so updating MSMD keeps it."""
+    base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "MSMD", "API-key.txt")
+
+
+_key_file_seen = {"mtime": None, "checked": False}
+
+
+def _key_file_mtime():
+    try:
+        return os.path.getmtime(key_file())
+    except OSError:
+        return None
+
+
 def auth_headers():
+    """The Authorization header. If API-key.txt changed since MSMD started
+    (you ran `msmd key` in another terminal), switch to the new key."""
+    mtime = _key_file_mtime()
+    if not _key_file_seen["checked"]:
+        _key_file_seen.update(mtime=mtime, checked=True)
+    elif mtime != _key_file_seen["mtime"]:
+        _key_file_seen["mtime"] = mtime
+        try:
+            with open(key_file(), encoding="utf-8") as f:
+                new_key = f.read().strip()
+        except OSError:
+            new_key = ""
+        if new_key:
+            os.environ["OPENROUTER_API_KEY"] = new_key
     key = os.environ.get("OPENROUTER_API_KEY")
     return {"Authorization": f"Bearer {key}"} if key else {}
 

@@ -2,7 +2,7 @@
 
 ### Monkey See Monkey Do!
 
-**Version 1.0.1 (MVP)**
+**Version 1.1.0 (MVP)**
 
 **Agentic loop**
 
@@ -66,7 +66,26 @@ working, MSMD asks for a new one. If your balance is under $0.25 it asks you to 
 https://openrouter.ai/settings/credits first (or type `skip`). MSMD uses your OpenRouter
 credits: each step costs a fraction of a cent.
 
-After that, open any terminal and type `msmd`. To update, run the install line again.
+After that, open any terminal and type `msmd`.
+
+### Commands
+
+| Command | What it does |
+| --- | --- |
+| `msmd` | Start MSMD |
+| `msmd key` | Show your API key (hidden in the middle), whether it works and your balance, then ask if you want to change it |
+| `msmd update` | Update MSMD to the newest version. Your API key is kept, so you don't enter it again |
+| `msmd --version` | Show the version |
+| `msmd --help` | List these commands |
+
+`msmd update` updates MSMD the way you installed it (uv, pipx, pip or a git copy). On Windows it
+opens a new window for the update, because the running MSMD can't replace itself; start `msmd`
+again when that window says it's done. Running the install line again also updates it.
+
+If OpenRouter rejects your key or your balance runs out while MSMD is working, it pauses and
+tells you what to do: run `msmd key` in another terminal for a new key, or add credits at
+https://openrouter.ai/settings/credits. Then press Shift+P to carry on; there's no need to
+restart.
 
 **Already use Python tools?** Install it like any other: `uv tool install msmd-ai` or
 `pipx install msmd-ai`, then run `msmd`.
@@ -86,7 +105,8 @@ msmd
 reinstalling. You can also run `python main.py` from the folder after
 `pip install -r requirements.txt`. Instead of pasting the key, you can set it as the
 `OPENROUTER_API_KEY` environment variable or in a `.env` file in this folder
-(`OPENROUTER_API_KEY=sk-or-...`); a working one is used first.
+(`OPENROUTER_API_KEY=sk-or-...`). A working key in `API-key.txt` is used first. `msmd update`
+in a git copy runs `git pull` and reinstalls the requirements.
 
 ## Run
 
@@ -175,7 +195,8 @@ Where things are:
 | `msmd/prompt.py` | The system prompt |
 | `msmd/tools.py` | Tool schemas and the mouse/keyboard code |
 | `msmd/clipboard.py` | Plain-text clipboard access, for pasting long text |
-| `msmd/apikey.py` | Asks for and saves the OpenRouter API key, and checks the balance |
+| `msmd/apikey.py` | Asks for and saves the OpenRouter API key, checks the balance, and runs `msmd key` |
+| `msmd/updater.py` | Runs `msmd update` |
 | `msmd/screen.py` | Screenshots (size setting at the top) |
 | `msmd/dictate.py` | Voice input |
 | `msmd/hotkeys.py` | The global Shift / Shift+P hook |

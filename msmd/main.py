@@ -1,4 +1,4 @@
-"""Windows computer-use bot. Run:  msmd   (or: python -m msmd)
+"""Windows computer-use bot. Run:  msmd   (or: python -m msmd).  msmd --help lists the commands.
 
 Type an instruction and press Enter. The bot works on it and you can keep
 typing to steer it at any time.
@@ -17,16 +17,20 @@ import sys
 import threading
 import time
 
-from .agent import Agent
-from .apikey import ensure_api_key
+from . import __version__
 from .config import CHAT_MODEL, VERSION
-from .hotkeys import start_hotkeys
-from .screen import capture, make_dpi_aware, screen_signature
-from .tools import Computer
 
 SHOW_OVERLAY = True   # the pop-up at the top of the screen (only you see it)
 
 HELP = __doc__.split("\n\n", 1)[1].strip()
+
+USAGE = f"""MSMD {__version__} - Monkey See Monkey Do, an AI that uses your Windows computer.
+
+  msmd            start MSMD
+  msmd key        show your OpenRouter API key, and change it
+  msmd update     update MSMD to the newest version (keeps your API key)
+  msmd --version  show the version
+  msmd --help     show this help"""
 
 
 class Console:
@@ -223,9 +227,41 @@ def make_dictation(console, overlay=None):
         return None
 
 
-def main():
+def run_command(args):
+    """Handle `msmd <command>`. Returns an exit code, or None to start MSMD."""
+    if not args:
+        return None
+    command = args[0].lower()
+    if command in ("update", "upgrade", "--update"):
+        from .updater import update
+        return update()
+    if command in ("key", "--key", "api-key"):
+        from .apikey import key_command
+        return key_command()
+    if command in ("--version", "-v", "-V", "version"):
+        print(f"MSMD {__version__}")
+        return 0
+    if command in ("--help", "-h", "help", "/?"):
+        print(USAGE)
+        return 0
+    print(f"Unknown command: {args[0]}\n")
+    print(USAGE)
+    return 2
+
+
+def main(args=None):
+    code = run_command(sys.argv[1:] if args is None else args)
+    if code is not None:
+        sys.exit(code)
     if sys.platform != "win32":
         sys.exit("This bot runs on Windows.")
+
+    from .agent import Agent
+    from .apikey import ensure_api_key
+    from .hotkeys import start_hotkeys
+    from .screen import capture, make_dpi_aware, screen_signature
+    from .tools import Computer
+
     ensure_api_key()  # asks for a key (and saves it) if there's no working one; checks the balance
     make_dpi_aware()  # before anything touches the screen or the mouse
     import ctypes
