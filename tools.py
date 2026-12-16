@@ -33,7 +33,9 @@ def tool(name, description, /, **params):
 
 INT = {"type": "integer"}
 
-TOOLS = [
+# One schema per kind of action. The model doesn't see these as separate tools:
+# they are the kinds of step in the single `actions` tool below.
+STEP_TOOLS = [
     tool(
         "click",
         "Move the mouse to (x, y) and click. Coordinates are pixels in the latest "
@@ -53,9 +55,9 @@ TOOLS = [
     tool(
         "type",
         "Click a text field, type a whole string into it and optionally press Enter, "
-        "all in this one call. For any text field (search box, address bar, form "
+        "all in this one step. For any text field (search box, address bar, form "
         "field), give its x and y: the call clicks there, types, and presses Enter if "
-        "submit is true. Never click the field in a separate call first. Use x=null, "
+        "submit is true. Never click the field in a separate step first. Use x=null, "
         "y=null only when the right field already has focus (e.g. right after opening "
         "a program). Use keypress for shortcuts, not this.",
         text={"type": "string", "description": "The text to type."},
@@ -120,7 +122,7 @@ TOOLS = [
         "plan ahead in one turn: click the File menu, then click_element('Save As') "
         "runs the moment the menu opens. Searches the app in front and its open menus "
         "and dialogs. Case and a trailing '...' don't matter; part of the name works. "
-        "If it isn't found, the rest of your tool calls this turn are skipped and you "
+        "If it isn't found, the rest of your steps this turn are skipped and you "
         "get a fresh screenshot. Doesn't see inside games or some custom-drawn apps: "
         "use click there.",
         name={"type": "string", "description": "The control's label, as shown on screen."},
@@ -137,10 +139,10 @@ TOOLS = [
     tool(
         "wait_for",
         "Wait until a control or window with this name is on screen, then carry on "
-        "with your next tool call. Use it to check that a step worked before you "
+        "with your next step. Use it to check that a step worked before you "
         "type or press keys, e.g. keypress ['Control', 's'], wait_for('Save As'), "
         "type('notes.txt\\n'). If it doesn't appear within timeout_ms, the rest of "
-        "your tool calls this turn are skipped and you get a fresh screenshot.",
+        "your steps this turn are skipped and you get a fresh screenshot.",
         name={"type": "string", "description": "The label or window title to wait for."},
         control_type={"type": ["string", "null"],
                       "enum": ["button", "menuitem", "edit", "listitem", "tabitem",
@@ -152,11 +154,49 @@ TOOLS = [
     ),
     tool(
         "wait",
-        "Do nothing for ms milliseconds, e.g. while a page or app is loading. A fresh "
-        "screenshot follows. At most 10000.",
+        "Do nothing for ms milliseconds, e.g. while a page or app is loading, before "
+        "the next step. At most 10000.",
         ms={"type": "integer", "description": "Milliseconds to wait."},
     ),
 ]
+
+ACTIONS_TOOL = "actions"
+
+
+def _step_schema(step_tool):
+    """A step tool's schema as one kind of item in the steps list: its own
+    parameters plus "tool", its name."""
+    fn = step_tool["function"]
+    props = {"tool": {"type": "string", "enum": [fn["name"]]}, **fn["parameters"]["properties"]}
+    return {"type": "object", "description": f"{fn['name']}: {fn['description']}",
+            "properties": props, "required": list(props), "additionalProperties": False}
+
+
+# The one tool the model sees. Models tend to make a single tool call per
+# answer however much the prompt asks for more, but they happily fill a list,
+# so every action of a turn goes into this one call's steps. They run in
+# order, each as soon as it has streamed in, then a new screenshot follows.
+TOOLS = [{
+    "type": "function",
+    "function": {
+        "name": ACTIONS_TOOL,
+        "description": (
+            "Do actions on the computer, in order. Put EVERY action you can predict for "
+            "this turn into steps (often 3 to 8): you get a new screenshot only after all "
+            "of them have run. If a step fails, the steps after it are skipped."),
+        "strict": True,
+        "parameters": {
+            "type": "object",
+            "properties": {"steps": {
+                "type": "array",
+                "items": {"anyOf": [_step_schema(t) for t in STEP_TOOLS]},
+                "description": "The actions to run, in order.",
+            }},
+            "required": ["steps"],
+            "additionalProperties": False,
+        },
+    },
+}]
 
 MAX_WAIT_MS = 10_000
 DEFAULT_FIND_MS = 2_000   # how long click_element / wait_for wait by default

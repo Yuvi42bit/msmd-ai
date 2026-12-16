@@ -9,10 +9,12 @@
 1. **Screenshot:** `mss` captures the whole screen and shrinks it to 768 px wide (to save
    tokens). The image is sent with its size in pixels and the mouse cursor's position.
 2. **Model:** GPT-6.1 Terra (via OpenRouter) sees the system prompt, the recent conversation
-   (your messages and its replies), and the newest screenshot. It replies with tool calls,
-   which the bot runs, or with plain text, which is a chat reply that waits for your next
-   message.
-3. **Tools:** the bot runs the tool calls, then takes a new screenshot and repeats.
+   (your messages and its replies), and the newest screenshot. It replies with one `actions`
+   call holding a list of steps, which the bot runs, or with plain text, which is a chat
+   reply that waits for your next message.
+3. **Tools:** the bot runs each step as soon as it has streamed in (while the model is still
+   writing the next one), then takes a new screenshot and repeats. One tool with a list of
+   steps, rather than separate tools, is what makes the model batch many actions per turn.
    - `click`: click, double-click or drag at (x, y)
    - `type`: click a text field at (x, y), type a whole string and press Enter, all in one
      call (x, y and Enter are optional)
@@ -126,10 +128,12 @@ You can send a message at any time, and the bot reacts right away, whatever it's
 1. `screen.py` screenshots the whole main monitor and shrinks it to at most 768 px wide.
 2. `agent.py` sends the screenshot, its size in pixels, and the conversation to the model,
    along with the tool schemas from `tools.py`.
-3. The model answers with `tool_calls` (`click`, `type`, `keypress`, `hold`, `release`, `scroll`, `wait`).
-   `tools.py` scales the coordinates back to real screen pixels and carries the calls out.
-4. Each result goes back as a `tool` message, then a fresh screenshot is taken, and the loop
-   repeats until the model replies without a tool call.
+3. The model answers with one `actions` call whose steps are `click`, `type`, `keypress`,
+   `hold`, `release`, `scroll`, `click_element`, `wait_for` or `wait`. Each step runs the
+   moment it has streamed in; `tools.py` scales the coordinates back to real screen pixels and
+   carries it out. If a step fails or you interrupt, the rest are skipped.
+4. The step results go back as one `tool` message, then a fresh screenshot is taken, and the
+   loop repeats until the model replies without an `actions` call.
 
 Only the 3 newest screenshots are kept in the history to save tokens.
 

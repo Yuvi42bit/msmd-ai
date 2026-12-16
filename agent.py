@@ -24,13 +24,15 @@ import requests
 
 from config import CHAT_MODEL, CHAT_PROVIDER, OPENROUTER_URL, SUMMARY_MODEL, auth_headers
 from prompt import SYSTEM_PROMPT
-from tools import MAX_WAIT_MS, TOOLS
+from tools import ACTIONS_TOOL, MAX_WAIT_MS, TOOLS
 
 REASONING_EFFORT = "minimal"  # none / minimal / low / medium / high: higher is slower but more
                               # careful. Terra thinks for only ~15 tokens per step even on
                               # "medium", so "minimal" costs almost no time.
 REASONING_SUMMARY = "auto"    # readable summary of the thinking for the pop-up (unused with "none")
 REQUEST_TIMEOUT = 90
+STREAM_TOOLS = True           # run each step as soon as it has streamed in, while the model
+                              # is still writing the rest (False: wait for the whole answer)
 
 KEEP_SCREENSHOTS = 1          # only the newest screenshot is sent; older steps keep their
                               # text (your messages, mouse position, replies, tool results)
@@ -60,10 +62,41 @@ REPEAT_PIXELS = 15            # clicks this close together count as the same act
 _http = requests.Session()
 
 
-def call_openrouter(messages, on_delta=None, cancel=None):
+_json = json.JSONDecoder()
+
+
+def parse_steps(arguments, pos=None):
+    """Steps of an `actions` call that have fully streamed in. `arguments` is
+    the call's JSON so far, e.g. '{"steps":[{"tool":"click",...},{"too';
+    start at `pos` (None: the beginning). Returns (new steps, where to carry
+    on next time). A step is only returned once its closing brace is in."""
+    if pos is None:
+        start = arguments.find("[")
+        if start < 0:
+            return [], None
+        pos = start + 1
+    steps = []
+    while True:
+        while pos < len(arguments) and arguments[pos] in " \t\r\n,":
+            pos += 1
+        if pos >= len(arguments) or arguments[pos] != "{":
+            return steps, pos
+        try:
+            step, end = _json.raw_decode(arguments, pos)
+        except ValueError:
+            return steps, pos   # this step hasn't fully arrived yet
+        steps.append(step)
+        pos = end
+
+
+def call_openrouter(messages, on_delta=None, cancel=None, on_tool_update=None):
     """Stream one answer from the model. on_delta(kind, text) gets each piece
-    of thinking ("reasoning") and reply ("text") as it arrives. Setting the
-    `cancel` Event stops reading. Returns {"content": str, "tool_calls": [...]}."""
+    of thinking ("reasoning") and reply ("text") as it arrives.
+    on_tool_update(calls, finished) is called whenever a tool call grows
+    (calls: index -> call so far), and once more with finished=True when the
+    stream has ended, so tool calls can start running before the answer is
+    complete. Setting the `cancel` Event stops reading.
+    Returns {"content": str, "tool_calls": [...]}."""
     response = _http.post(
         OPENROUTER_URL + "/chat/completions",
         headers=auth_headers(),
@@ -87,7 +120,7 @@ def call_openrouter(messages, on_delta=None, cancel=None):
         calls = {}  # index -> {"id", "type", "function": {"name", "arguments"}}
         for raw in response.iter_lines():
             if cancel is not None and cancel.is_set():
-                break
+                return {"content": "".join(content), "tool_calls": [calls[i] for i in sorted(calls)]}
             line = raw.decode("utf-8", errors="replace")
             if not line.startswith("data: "):
                 continue  # blank lines and ": OPENROUTER PROCESSING" keep-alives
@@ -112,6 +145,10 @@ def call_openrouter(messages, on_delta=None, cancel=None):
                     fn = piece.get("function") or {}
                     call["function"]["name"] += fn.get("name") or ""
                     call["function"]["arguments"] += fn.get("arguments") or ""
+                if delta.get("tool_calls") and on_tool_update:
+                    on_tool_update(calls, False)
+        if on_tool_update:
+            on_tool_update(calls, True)
     return {"content": "".join(content), "tool_calls": [calls[i] for i in sorted(calls)]}
 
 
@@ -297,7 +334,7 @@ class Agent:
         self.messages.append({"role": "user", "content": content})
         self._drop_old_screenshots()
 
-        message = self._ask_model(new_texts)
+        message = self._ask_model(new_texts, shot)
         if message is None:
             self._set_state("error")
             return
@@ -312,6 +349,7 @@ class Agent:
 
         text = (message.get("content") or "").strip()
         tool_calls = message.get("tool_calls") or []
+        results = message.get("results")  # set when the calls already ran while streaming
         stored = {"role": "assistant", "content": message.get("content"), "tool_calls": tool_calls}
         if not tool_calls:
             stored.pop("tool_calls")
@@ -326,7 +364,10 @@ class Agent:
 
         self._set_state("acting")
 
-        self._run_tool_calls(tool_calls, shot)
+        if results is None:
+            self._run_tool_calls(tool_calls, shot)
+        else:
+            self.messages.extend(results)
         self._check_repeats(tool_calls)
         settled_at = time.time() + SETTLE_SECONDS
         self.steps_since_user += 1
@@ -347,40 +388,93 @@ class Agent:
         self._apply_summary()
         self._start_summary()
 
-    def _call_interruptibly(self):
+    def _call_interruptibly(self, shot):
         """Call the model in a helper thread so a new user message (or quitting)
-        doesn't have to wait for a slow answer. Returns _STEERED if abandoned."""
+        doesn't have to wait for a slow answer. Returns _STEERED if abandoned.
+
+        With STREAM_TOOLS, each step of an `actions` call runs here as soon as
+        it has streamed in, while the model is still writing the next one. The
+        answer then carries "results" (one tool message per call), and its
+        "tool_calls" hold only the steps that were handed over. Once a step has
+        run, the answer is never abandoned or retried: that would lose or
+        repeat it."""
         result = {}
         snapshot = list(self.messages)
         cancel = threading.Event()
+        pending = queue.Queue()   # (call index, call, step) for steps that have streamed in
+        progress = {}             # call index -> where parse_steps carries on
+        ran = {}                  # call index -> {"call", "steps", "lines"} for steps handed over
+        state = {"interrupted": None, "failed": None}
         self.emit("turn")
 
         def on_delta(kind, text):
             if not cancel.is_set():
                 self.emit(kind, text=text)
 
+        def on_tool_update(calls, finished):
+            # In the helper thread: queue every step that has fully arrived.
+            if cancel.is_set():
+                return
+            for index in sorted(calls):
+                call = calls[index]
+                if not call["id"] or call["function"]["name"] != ACTIONS_TOOL:
+                    continue
+                steps, progress[index] = parse_steps(call["function"]["arguments"], progress.get(index))
+                for step in steps:
+                    pending.put((index, call, step))
+
+        extra = {"on_tool_update": on_tool_update} if STREAM_TOOLS else {}
+
         def worker():
             try:
-                result["message"] = self.call_model(snapshot, on_delta=on_delta, cancel=cancel)
+                result["message"] = self.call_model(snapshot, on_delta=on_delta, cancel=cancel, **extra)
             except Exception as e:
                 result["error"] = e
 
         thread = threading.Thread(target=worker, daemon=True)
         thread.start()
-        while thread.is_alive():
-            if self.stopped.is_set() or not self.inbox.empty():
+        while thread.is_alive() or not pending.empty():
+            if not ran and (self.stopped.is_set() or not self.inbox.empty()):
                 cancel.set()  # the stream stops in the background and is ignored
                 return _STEERED
-            thread.join(0.05)
+            if cancel.is_set() and pending.empty():
+                break         # stopped after an interruption or failure: don't wait for the stream
+            try:
+                index, call, step = pending.get(timeout=0.05)
+            except queue.Empty:
+                continue
+            if not ran:
+                self._set_state("acting")
+            entry = ran.setdefault(index, {"call": call, "steps": [], "lines": []})
+            entry["steps"].append(step)
+            entry["lines"].append(f"{len(entry['steps'])}. {self._run_step(step, shot, state)}")
+            if state["interrupted"] or state["failed"]:
+                cancel.set()  # the rest of this answer would go wrong: stop reading it
+
+        if ran:
+            if "error" in result:
+                self.notice(f"[the answer was cut off after some steps ran: {result['error']}]")
+            calls, results = [], []
+            for index in sorted(ran):
+                entry = ran[index]
+                call_id = entry["call"]["id"]
+                # Store only the steps that were handed over, as valid JSON, even
+                # if the stream stopped partway through this call.
+                calls.append({"id": call_id, "type": "function", "function": {
+                    "name": ACTIONS_TOOL, "arguments": json.dumps({"steps": entry["steps"]})}})
+                results.append({"role": "tool", "tool_call_id": call_id,
+                                "content": "\n".join(entry["lines"])})
+            message = result.get("message") or {}
+            return {"content": message.get("content"), "tool_calls": calls, "results": results}
         if "error" in result:
             raise result["error"]
         return result["message"]
 
-    def _ask_model(self, new_texts):
+    def _ask_model(self, new_texts, shot):
         failures = 0
         while not self.stopped.is_set():
             try:
-                return self._call_interruptibly()
+                return self._call_interruptibly(shot)
             except Exception as e:
                 failures += 1
                 self.notice(f"[API error {failures}/{MAX_API_FAILURES}] {e}")
@@ -397,40 +491,49 @@ class Agent:
         return None
 
     def _run_tool_calls(self, tool_calls, shot):
-        """Run each call and add one tool message per call (the API requires an
-        answer for every tool_call_id, even the ones we skip)."""
-        interrupted = None
-        failed = None   # set when an action fails: the ones planned after it would go wrong
+        """Run each call's steps and add one tool message per call (the API
+        requires an answer for every tool_call_id, even the ones we skip)."""
+        state = {"interrupted": None, "failed": None}
         for call in tool_calls:
-            name = call.get("function", {}).get("name", "")
-            raw_args = call.get("function", {}).get("arguments") or "{}"
-
-            if interrupted is None:
-                # While the user is typing or talking, hold still rather than
-                # give up: if they cancel, carry on; if they send a message,
-                # skip the rest.
-                while self.holds and not self.manual_pause.is_set() and not self.stopped.is_set():
-                    time.sleep(0.05)
-                interrupted = self.interruption()
-
-            if interrupted:
-                result = f"Not run: {interrupted}. Look at the new screenshot before acting again."
-            elif failed:
-                result = f"Not run: an earlier action this turn failed ({failed}). Look at the new screenshot and plan again."
+            steps = _call_steps(call)
+            if steps is None:
+                lines = [f"Error: expected an {ACTIONS_TOOL} call with a list of steps."]
             else:
-                try:
-                    args = json.loads(raw_args)
-                    self.emit("tool", name=name, args=args)
-                    result = self._run_one(name, args, shot)
-                except json.JSONDecodeError:
-                    result = "Error: the arguments were not valid JSON."
-                except Exception as e:
-                    result = f"Error: {e}"
-                if result.startswith("Error"):
-                    self.notice(f"     {result}")
-                    failed = name
+                lines = [f"{n}. {self._run_step(step, shot, state)}" for n, step in enumerate(steps, 1)]
+            self.messages.append({"role": "tool", "tool_call_id": call.get("id"),
+                                  "content": "\n".join(lines) or "No steps were given."})
 
-            self.messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": result})
+    def _run_step(self, step, shot, state):
+        """Run one step and return "tool: result" for the model. `state` is
+        shared by the steps of one answer: once one is interrupted or fails
+        ("interrupted" / "failed"), the ones after it are skipped."""
+        step = step if isinstance(step, dict) else {}
+        name = str(step.get("tool", ""))
+        args = {k: v for k, v in step.items() if k != "tool"}
+
+        if state["interrupted"] is None:
+            # While the user is typing or talking, hold still rather than
+            # give up: if they cancel, carry on; if they send a message,
+            # skip the rest.
+            while self.holds and not self.manual_pause.is_set() and not self.stopped.is_set():
+                time.sleep(0.05)
+            state["interrupted"] = self.interruption()
+
+        if state["interrupted"]:
+            result = f"Not run: {state['interrupted']}. Look at the new screenshot before acting again."
+        elif state["failed"]:
+            result = (f"Not run: an earlier step failed ({state['failed']}). "
+                      "Look at the new screenshot and plan again.")
+        else:
+            try:
+                self.emit("tool", name=name, args=args)
+                result = self._run_one(name, args, shot)
+            except Exception as e:
+                result = f"Error: {e}"
+            if result.startswith("Error"):
+                self.notice(f"     {result}")
+                state["failed"] = name
+        return f"{name}: {result}"
 
     def _run_one(self, name, args, shot):
         if name == "wait":
@@ -560,18 +663,28 @@ class Agent:
         self._compacted_upto = 1 + len(head) + len(task)
 
 
+def _call_steps(call):
+    """The list of steps in an `actions` call, or None if it isn't one."""
+    fn = call.get("function", {})
+    try:
+        args = json.loads(fn.get("arguments") or "{}")
+    except json.JSONDecodeError:
+        return None
+    if fn.get("name") != ACTIONS_TOOL or not isinstance(args, dict) or not isinstance(args.get("steps"), list):
+        return None
+    return args["steps"]
+
+
 def _actions(tool_calls):
-    """[(name, args)] for a turn's calls, with repeats in a row collapsed into one."""
+    """[(name, args)] for a turn's steps, with repeats in a row collapsed into one."""
     out = []
     for call in tool_calls:
-        fn = call.get("function", {})
-        try:
-            args = json.loads(fn.get("arguments") or "{}")
-        except json.JSONDecodeError:
-            args = {}
-        action = (fn.get("name", ""), args if isinstance(args, dict) else {})
-        if not out or not _same_action(out[-1], action):
-            out.append(action)
+        for step in _call_steps(call) or []:
+            if not isinstance(step, dict):
+                continue
+            action = (str(step.get("tool", "")), {k: v for k, v in step.items() if k != "tool"})
+            if not out or not _same_action(out[-1], action):
+                out.append(action)
     return out
 
 
