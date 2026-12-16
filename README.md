@@ -6,7 +6,7 @@
 
 **Agentic loop**
 
-1. **Screenshot:** `mss` captures the whole screen and shrinks it to 1024 px wide (to save
+1. **Screenshot:** `mss` captures the whole screen and shrinks it to 768 px wide (to save
    tokens). The image is sent with its size in pixels and the mouse cursor's position.
 2. **Model:** GPT-6.1 Terra (via OpenRouter) sees the system prompt, the recent conversation
    (your messages and its replies), and the newest screenshot. It replies with tool calls,
@@ -123,7 +123,7 @@ You can send a message at any time, and the bot reacts right away, whatever it's
 
 ## How it works
 
-1. `screen.py` screenshots the whole main monitor and shrinks it to at most 1024 px wide.
+1. `screen.py` screenshots the whole main monitor and shrinks it to at most 768 px wide.
 2. `agent.py` sends the screenshot, its size in pixels, and the conversation to the model,
    along with the tool schemas from `tools.py`.
 3. The model answers with `tool_calls` (`click`, `type`, `keypress`, `hold`, `release`, `scroll`, `wait`).

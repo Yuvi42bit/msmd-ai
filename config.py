@@ -11,7 +11,7 @@ CHAT_MODEL = "openai/gpt-6.1-terra"
 # cheapest tier (half the standard price) but the slowest; "openai/fast" is
 # about twice as fast per step at twice the standard price. If the chosen one
 # is down, OpenRouter falls back to the other endpoints.
-CHAT_PROVIDER = {"order": ["openai/flex"]}
+CHAT_PROVIDER = {"order": ["openai/fast"]}
 WHISPER_MODEL = "openai/whisper-large-v3-turbo"
 SUMMARY_MODEL = "mistralai/mistral-nemo"  # writes the short summary of old steps
 OPENROUTER_URL = "https://openrouter.ai/api/v1"

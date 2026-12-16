@@ -26,9 +26,9 @@ from config import CHAT_MODEL, CHAT_PROVIDER, OPENROUTER_URL, SUMMARY_MODEL, aut
 from prompt import SYSTEM_PROMPT
 from tools import MAX_WAIT_MS, TOOLS
 
-REASONING_EFFORT = "none"     # none / low / medium / high: higher is slower but more careful.
-                              # Terra thinks for only ~15 tokens per step even on "medium",
-                              # so "none" is fastest and steps come out the same.
+REASONING_EFFORT = "minimal"  # none / minimal / low / medium / high: higher is slower but more
+                              # careful. Terra thinks for only ~15 tokens per step even on
+                              # "medium", so "minimal" costs almost no time.
 REASONING_SUMMARY = "auto"    # readable summary of the thinking for the pop-up (unused with "none")
 REQUEST_TIMEOUT = 90
 

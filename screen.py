@@ -8,9 +8,9 @@ import mss
 from PIL import Image, ImageDraw
 
 # The screenshot is scaled down to at most this width (height keeps the
-# screen's aspect ratio): 1920x1080 becomes 1024x576. Smaller is cheaper and
+# screen's aspect ratio): 1920x1080 becomes 768x432. Smaller is cheaper and
 # faster, but small buttons and text get harder for the model to hit.
-MAX_WIDTH = 1024
+MAX_WIDTH = 768
 JPEG_QUALITY = 80
 
 # Screenshots don't include the mouse cursor, so we draw an arrow where it is.
