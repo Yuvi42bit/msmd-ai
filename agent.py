@@ -26,7 +26,7 @@ from config import CHAT_MODEL, OPENROUTER_URL, SUMMARY_MODEL, auth_headers
 from prompt import SYSTEM_PROMPT
 from tools import MAX_WAIT_MS, TOOLS
 
-REASONING_EFFORT = "low"      # none / low / medium / high: higher is slower but more careful
+REASONING_EFFORT = "medium"   # none / low / medium / high: higher is slower but more careful
 REASONING_SUMMARY = "auto"    # ask for a readable summary of the thinking (shown in the pop-up)
 REQUEST_TIMEOUT = 90
 
@@ -50,6 +50,8 @@ MAX_TASK_LOG_LINES = 60       # the current task's shortened log keeps this many
 SETTLE_SECONDS = 0.5          # let the screen update after actions before the next screenshot
 MAX_STEPS_PER_MESSAGE = 60    # pause and check in after this many model turns without a user message
 MAX_API_FAILURES = 3
+REPEAT_LIMIT = 3              # warn the model after this many turns in a row with the same actions
+REPEAT_PIXELS = 15            # clicks this close together count as the same action
 
 # One connection pool for every request, so each step reuses the open
 # connection to OpenRouter instead of opening a new secure connection first.
@@ -152,6 +154,9 @@ class Agent:
         self._generation = 0                # bumped on /clear, so a late summary is ignored
         self.busy = False                   # working on a task (vs. waiting for the user)
         self.steps_since_user = 0
+        self._last_actions = None           # the previous turn's actions, to spot a loop
+        self._repeats = 0                   # turns in a row with those same actions
+        self._repeat_note = ""              # told to the model on its next step
         self.state = "idle"                 # idle / thinking / acting / replanning / error
         self._listeners = []
 
@@ -234,6 +239,7 @@ class Agent:
                     self.messages = self.messages[:1]
                     self._compacted_upto = 1
                     self._summary_job = None
+                    self._last_actions, self._repeats, self._repeat_note = None, 0, ""
                     self._generation += 1
                     self.busy = False
                     self.release_held("the conversation was cleared")
@@ -261,6 +267,7 @@ class Agent:
         if new_texts:
             self.busy = True
             self.steps_since_user = 0
+            self._last_actions, self._repeats = None, 0
         # Show "thinking" right away, not after the screenshot, so the pop-up
         # never says idle while a step is starting.
         self._set_state("thinking")
@@ -276,8 +283,8 @@ class Agent:
         held = self.held()
         if held:
             info += f" You are holding: {', '.join(held)}."
-        info += self._released_note
-        self._released_note = ""
+        info += self._released_note + self._repeat_note
+        self._released_note = self._repeat_note = ""
         content.append({"type": "text", "text": info})
         content.append({
             "type": "image_url",
@@ -316,6 +323,7 @@ class Agent:
         self._set_state("acting")
 
         self._run_tool_calls(tool_calls, shot)
+        self._check_repeats(tool_calls)
         settled_at = time.time() + SETTLE_SECONDS
         self.steps_since_user += 1
         if self.steps_since_user >= MAX_STEPS_PER_MESSAGE:
@@ -442,6 +450,23 @@ class Agent:
                 time.sleep(0.05)  # let the last keys arrive before we listen again
                 self.acting.clear()
 
+    def _check_repeats(self, tool_calls):
+        """If the model sends the same actions REPEAT_LIMIT turns in a row,
+        they aren't working: say so on its next step."""
+        actions = _actions(tool_calls)
+        if self._last_actions is not None and _same_actions(actions, self._last_actions):
+            self._repeats += 1
+        else:
+            self._repeats = 1
+        self._last_actions = actions
+        if self._repeats >= REPEAT_LIMIT:
+            what = ", ".join(f"{name}({', '.join(f'{k}={v!r}' for k, v in args.items() if v is not None)})"
+                             for name, args in actions)
+            self._repeat_note = (
+                f" WARNING: you have sent the same action ({what}) {self._repeats} turns in a "
+                f"row and it isn't working. Do not send it again. Do something different. To "
+                f"enter text in a field, use ONE type call with its x, y, the text and submit=true.")
+
     def _drop_old_screenshots(self):
         """Replace all but the newest KEEP_SCREENSHOTS images with a note."""
         seen = 0
@@ -529,6 +554,38 @@ class Agent:
         task = compact(self.messages[split:end], max_log_lines=MAX_TASK_LOG_LINES)
         self.messages[1:end] = head + task
         self._compacted_upto = 1 + len(head) + len(task)
+
+
+def _actions(tool_calls):
+    """[(name, args)] for a turn's calls, with repeats in a row collapsed into one."""
+    out = []
+    for call in tool_calls:
+        fn = call.get("function", {})
+        try:
+            args = json.loads(fn.get("arguments") or "{}")
+        except json.JSONDecodeError:
+            args = {}
+        action = (fn.get("name", ""), args if isinstance(args, dict) else {})
+        if not out or not _same_action(out[-1], action):
+            out.append(action)
+    return out
+
+
+def _same_action(a, b):
+    """Same tool and arguments, counting numbers within REPEAT_PIXELS as equal."""
+    (name_a, args_a), (name_b, args_b) = a, b
+    if name_a != name_b or set(args_a) != set(args_b):
+        return False
+    for key, va in args_a.items():
+        vb = args_b[key]
+        numbers = all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (va, vb))
+        if not (abs(va - vb) <= REPEAT_PIXELS if numbers else va == vb):
+            return False
+    return True
+
+
+def _same_actions(a, b):
+    return len(a) == len(b) and all(_same_action(x, y) for x, y in zip(a, b))
 
 
 def shorten(text, limit=COMPACT_TEXT_CHARS):

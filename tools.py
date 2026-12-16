@@ -52,11 +52,19 @@ TOOLS = [
     ),
     tool(
         "type",
-        "Type a whole string into the focused element in one go, e.g. "
-        "type('python main.py'). Click the text field first if it isn't focused. A "
-        "newline character presses Enter, so 'hello\\n' types and submits. Use keypress "
-        "for shortcuts, not this.",
+        "Click a text field, type a whole string into it and optionally press Enter, "
+        "all in this one call. For any text field (search box, address bar, form "
+        "field), give its x and y: the call clicks there, types, and presses Enter if "
+        "submit is true. Never click the field in a separate call first. Use x=null, "
+        "y=null only when the right field already has focus (e.g. right after opening "
+        "a program). Use keypress for shortcuts, not this.",
         text={"type": "string", "description": "The text to type."},
+        x={"type": ["integer", "null"],
+           "description": "X of the text field to click first, in screenshot pixels, or null."},
+        y={"type": ["integer", "null"],
+           "description": "Y of the text field to click first, in screenshot pixels, or null."},
+        submit={"type": ["boolean", "null"],
+                "description": "true presses Enter after typing; false or null doesn't."},
     ),
     tool(
         "keypress",
@@ -156,6 +164,7 @@ MAX_SCROLL_NOTCHES = 30
 DRAG_STEPS = 20
 TYPE_CHUNK = 8          # check whether the user wants it to stop every this many characters
 TYPE_DELAY = 0.01       # seconds between characters, so fast typing doesn't come out garbled
+FOCUS_DELAY = 0.15      # seconds after type() clicks a field, so it has focus before the first key
 
 
 def _normalize(name):
@@ -247,17 +256,32 @@ class Computer:
             return f"dragged with {button} from ({x}, {y}) to ({end_x}, {end_y})"
         raise ValueError("action must be click, double_click or drag")
 
-    def type(self, shot, text):
+    def type(self, shot, text, x=None, y=None, submit=None):
+        # With x and y it clicks the field first, so the model can never leave
+        # a text field half done (clicked but not typed into).
+        done = []
+        if x is not None or y is not None:
+            self.mouse.position = self._point(shot, x, y)
+            time.sleep(0.05)
+            self.mouse.click(self.buttons["left"], 1)
+            time.sleep(FOCUS_DELAY)
+            done.append(f"clicked ({x}, {y})")
         # pynput types each character as Unicode input and turns \n into Enter.
         # One character at a time with a tiny pause between them: sent all at
         # once, some apps drop or reorder keys. Every TYPE_CHUNK characters it
         # checks whether the user wants it to stop, to cut a long text short.
         for i, char in enumerate(text):
             if i % TYPE_CHUNK == 0 and self.should_stop():
-                return f"Stopped by the user after typing {i} of {len(text)} characters."
+                return ", ".join(done + [f"stopped by the user after typing {i} of "
+                                         f"{len(text)} characters"])
             self.keyboard.type(char)
             time.sleep(TYPE_DELAY)
-        return f"typed {len(text)} characters"
+        done.append(f"typed {len(text)} characters")
+        if submit:
+            self.keyboard.press(self.keys["enter"])
+            self.keyboard.release(self.keys["enter"])
+            done.append("pressed Enter")
+        return ", ".join(done)
 
     def keypress(self, shot, keys):
         if not keys:

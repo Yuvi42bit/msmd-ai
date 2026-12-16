@@ -14,7 +14,8 @@
    message.
 3. **Tools:** the bot runs the tool calls, then takes a new screenshot and repeats.
    - `click`: click, double-click or drag at (x, y)
-   - `type`: type a whole string; a newline presses Enter
+   - `type`: click a text field at (x, y), type a whole string and press Enter, all in one
+     call (x, y and Enter are optional)
    - `keypress`: press a key or combination, e.g. `["Control", "c"]`
    - `hold` / `release`: keep a key or mouse button down across steps (e.g. `w` in a game), then
      let go. Anything still held is released when the task ends or you pause, type or talk.
