@@ -24,11 +24,14 @@ Then type what you want it to do and press Enter, for example
 | --- | --- |
 | Type in the terminal | Give the agent a prompt, or steer it while it works |
 | Hold Shift | Dictate your prompt: hold Shift, speak, then let go |
-| Shift+P | Pause or unpause the agent |
+| Shift+P | Pause or unpause the agent, from any window |
+| Click the yellow MSMD | Show or hide what it did for that message |
+| Page Up, Page Down or the mouse wheel | Scroll the chat |
 | `/model` | Choose which AI model MSMD uses |
 | `/model default` | Go back to the standard model and tier |
 | `/tier` | Choose the model's tier: cheaper or faster |
-| `/quit` or Ctrl+C | Close MSMD |
+| Ctrl+C | Copy the text you selected with the mouse; with none selected, close MSMD |
+| `/quit` | Close MSMD |
 
 Other commands:
 

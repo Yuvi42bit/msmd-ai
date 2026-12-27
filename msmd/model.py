@@ -9,6 +9,7 @@ to the API key, so updating MSMD keeps it.
 the tier.
 """
 
+import contextlib
 import difflib
 import re
 
@@ -30,6 +31,21 @@ TIERS = {
     "priority": "usually quickest",
 }
 CANCELLED = "Model not changed."
+
+say = print     # how the questions below talk to the user; see talking_through()
+
+
+@contextlib.contextmanager
+def talking_through(new_say, new_ask):
+    """Ask the questions somewhere else than in a plain terminal: in the chat."""
+    global say, ask_user
+    before = say, ask_user
+    say, ask_user = new_say, new_ask
+    try:
+        yield
+    finally:
+        say, ask_user = before
+
 
 
 # --- looking things up on OpenRouter (neither needs an API key) ---
@@ -131,18 +147,18 @@ def _ask_model(models, ask):
         if model_id is None:
             model_id = closest(typed, models)
             if model_id is None:
-                print(f"There's no model like {typed!r} on OpenRouter. See the list at {MODELS_URL}")
+                say(f"There's no model like {typed!r} on OpenRouter. See the list at {MODELS_URL}")
                 continue
-            print(f"{typed!r} isn't on OpenRouter.")
+            say(f"{typed!r} isn't on OpenRouter.")
             if not _yes(ask(f"Did you mean {model_id}? [Y/n]: ", CANCELLED), True):
                 continue
         problems = missing_requirements(models[model_id])
         if problems:
-            print(f"MSMD can't use {model_id}:")
+            say(f"MSMD can't use {model_id}:")
             for problem in problems:
-                print(f"  - {problem}")
+                say(f"  - {problem}")
             continue
-        print(f"{model_id} has what MSMD needs.")
+        say(f"{model_id} has what MSMD needs.")
         return model_id
 
 
@@ -153,9 +169,9 @@ def _ask_tier(model, tiers, ask, can_keep=False):
     options += [(name, pricing, TIERS[name.split("/")[-1]]) for name, pricing in tiers]
     now = tier_name(config.CHAT_PROVIDER) if model["id"] == config.CHAT_MODEL else None
     width = max(len(name) for name, _, _ in options)
-    print("\nTiers (price per million tokens, in / out):")
+    say("\nTiers (price per million tokens, in / out):")
     for i, (name, pricing, note) in enumerate(options, 1):
-        print(f"  {i}. {name:<{width}}  {_price(pricing):<18} {note}"
+        say(f"  {i}. {name:<{width}}  {_price(pricing):<18} {note}"
               + ("  <- you use this now" if name == now else ""))
     while True:
         answer = ask("Choose a tier (Enter to keep the current one): " if can_keep
@@ -167,7 +183,7 @@ def _ask_tier(model, tiers, ask, can_keep=False):
         if answer.isdigit() and 1 <= int(answer) <= len(options):
             name = options[int(answer) - 1][0]
             return {} if name == "Default" else {"order": [name]}
-        print(f"Type a number from 1 to {len(options)}.")
+        say(f"Type a number from 1 to {len(options)}.")
 
 
 def _use(model_id, provider, running):
@@ -175,12 +191,12 @@ def _use(model_id, provider, running):
     try:
         path = config.save_model_choice(model_id, provider)
     except OSError as e:
-        print(f"Couldn't save your choice: {e}")
+        say(f"Couldn't save your choice: {e}")
         return 1
-    print(f"\nMSMD now uses {model_id}, tier: {tier_name(provider)}")
-    print(f"Saved in {path}")
+    say(f"\nMSMD now uses {model_id}, tier: {tier_name(provider)}")
+    say(f"Saved in {path}")
     if not running:
-        print("If MSMD is already running, restart it to switch (or type /model there instead).")
+        say("If MSMD is already running, restart it to switch (or type /model there instead).")
     return 0
 
 
@@ -192,39 +208,39 @@ def use_default(running=False):
 def tier_command(running=False):
     """/tier: keep the model, choose its tier. Returns the exit code."""
     model_id = config.CHAT_MODEL
-    print(f"Current model: {model_id}, tier: {tier_name(config.CHAT_PROVIDER)}")
+    say(f"Current model: {model_id}, tier: {tier_name(config.CHAT_PROVIDER)}")
     try:
         model, tiers = fetch_models().get(model_id), fetch_tiers(model_id)
     except (requests.RequestException, KeyError, TypeError, ValueError):
-        print("Couldn't look up its tiers on OpenRouter. Tier not changed.")
+        say("Couldn't look up its tiers on OpenRouter. Tier not changed.")
         return 1
     if model is None:
-        print(f"{model_id} isn't on OpenRouter any more. Choose another one with /model.")
+        say(f"{model_id} isn't on OpenRouter any more. Choose another one with /model.")
         return 1
     if not tiers and not config.CHAT_PROVIDER:
-        print("It has no other tiers.")
+        say("It has no other tiers.")
         return 0
     provider = _ask_tier(model, tiers, ask_user, can_keep=True)
     if provider is None:
-        print("Tier not changed.")
+        say("Tier not changed.")
         return 0
     return _use(model_id, provider, running)
 
 
 def model_command(running=False):
     """`msmd model`, or /model in a running MSMD. Returns the exit code."""
-    print(f"Current model: {config.CHAT_MODEL}, tier: {tier_name(config.CHAT_PROVIDER)}")
+    say(f"Current model: {config.CHAT_MODEL}, tier: {tier_name(config.CHAT_PROVIDER)}")
     if (config.CHAT_MODEL, config.CHAT_PROVIDER) != (DEFAULT_MODEL, DEFAULT_PROVIDER):
-        print(f"(Type  default  to go back to {DEFAULT_MODEL}, tier: {tier_name(DEFAULT_PROVIDER)}.)")
+        say(f"(Type  default  to go back to {DEFAULT_MODEL}, tier: {tier_name(DEFAULT_PROVIDER)}.)")
     try:
         models = fetch_models()
     except (requests.RequestException, KeyError, TypeError, ValueError):
-        print("Couldn't get the list of models from OpenRouter. Check your internet connection.")
+        say("Couldn't get the list of models from OpenRouter. Check your internet connection.")
         return 1
 
     model_id = _ask_model(models, ask_user)
     if model_id is None:
-        print(CANCELLED)
+        say(CANCELLED)
         return 0
     if model_id == "default":
         return use_default(running)
@@ -235,7 +251,7 @@ def model_command(running=False):
         if tiers:
             provider = _ask_tier(models[model_id], tiers, ask_user)
         else:
-            print("It has no other tiers, so MSMD will use the default one.")
+            say("It has no other tiers, so MSMD will use the default one.")
     except (requests.RequestException, KeyError, TypeError, ValueError):
-        print("Couldn't look up its tiers, so MSMD will use the default one.")
+        say("Couldn't look up its tiers, so MSMD will use the default one.")
     return _use(model_id, provider, running)

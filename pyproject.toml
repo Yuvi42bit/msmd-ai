@@ -36,6 +36,7 @@ dependencies = [
     "sounddevice",
     "numpy",
     "comtypes",
+    "textual>=8,<9",
 ]
 
 [project.urls]

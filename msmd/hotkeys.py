@@ -1,22 +1,16 @@
 """The one global keyboard + mouse hook: Shift+P to pause, hold Shift to dictate.
 Keys and clicks the bot sends itself are ignored."""
 
-import ctypes
-
 from .config import LLKHF_INJECTED, LLMHF_INJECTED
 
 VK_P = 0x50
 
 
-def start_hotkeys(on_pause=None, dictation=None, terminal=None):
-    """on_pause() runs on Shift+P, except in the `terminal` window (default:
-    the one focused now), where the line reader handles it so you can still
-    type a capital P. `dictation` (a ShiftDictation) gets shift_down() /
-    shift_up() / cancel()."""
+def start_hotkeys(on_pause=None, dictation=None):
+    """on_pause() runs on Shift+P in any window. `dictation` (a ShiftDictation)
+    gets shift_down() / shift_up() / cancel()."""
     from pynput import keyboard, mouse
 
-    user32 = ctypes.windll.user32
-    terminal = terminal or user32.GetForegroundWindow()
     shifts = (keyboard.Key.shift, keyboard.Key.shift_l, keyboard.Key.shift_r)
     state = {"shift": False, "p_down": False}
 
@@ -34,7 +28,7 @@ def start_hotkeys(on_pause=None, dictation=None, terminal=None):
             dictation.cancel()  # Shift + another key is typing, not talking
         if is_p(key) and not state["p_down"]:
             state["p_down"] = True
-            if state["shift"] and on_pause and user32.GetForegroundWindow() != terminal:
+            if state["shift"] and on_pause:
                 on_pause()
 
     def on_release(key):
