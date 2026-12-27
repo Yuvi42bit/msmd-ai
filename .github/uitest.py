@@ -22,10 +22,10 @@ try:
             b = ctypes.create_unicode_buffer(cols + 1); n = w.DWORD()
             k.ReadConsoleOutputCharacterW(h, b, cols, y << 16, ctypes.byref(n)); out.append(b.value.rstrip())
         return "\n".join(out).rstrip()
-    def ty(s):
-        for ch in s:
-            while msvcrt.kbhit(): time.sleep(.005)
-            msvcrt.ungetwch(ch)
+    keys = []
+    msvcrt.kbhit = lambda: bool(keys)
+    msvcrt.getwch = lambda: keys.pop(0)
+    def ty(s): keys.extend(s)
     def fake(m, **kw): time.sleep(1.5); return {"content": "Hello from MSMD", "tool_calls": []}
     ag = A.Agent(MagicMock(held={}, release_all=lambda: []), lambda: MagicMock(width=1, height=1, cursor=None, jpeg=b""), call_model=fake)
     c = M.Console(ag); assert c.screen.fancy, "colors were not turned on"
