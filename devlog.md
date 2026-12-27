@@ -77,3 +77,6 @@ Choose your own model, faster turns, and it runs where Windows blocks unsigned p
 - **Removed the click test** from `msmd model`: it added a step and was too easy to prove much.
 - **`msmd update` (1.3.1):** runs in the same terminal instead of a new window, and just says
   which version it updated to.
+- **Task time (1.3.2):** the terminal shows how long each task took, from the prompt to the end.
+- **`/tier` (1.3.2)** changes only the tier, and **`/model default`** goes straight back to terra on flex.
+- **`msmd version` (1.3.2)** replaces `msmd --version`.

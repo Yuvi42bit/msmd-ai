@@ -6,7 +6,8 @@ typing to steer it at any time.
   Hold Shift   talk to the bot: hold Shift on its own, speak, release
   Shift+P      pause / resume (anywhere; in this terminal, on an empty line)
   Esc          throw away the line you're typing
-  /model       choose which AI model to use
+  /model       choose which AI model to use (/model default: back to the standard one)
+  /tier        choose the model's tier: cheaper or faster
   /clear       forget the conversation and start fresh
   /quit        exit (or Ctrl+C)
 
@@ -31,8 +32,16 @@ USAGE = f"""MSMD {__version__} - Monkey See Monkey Do, an AI that uses your Wind
   msmd key        show your OpenRouter API key, and change it
   msmd model      choose which AI model MSMD uses
   msmd update     update MSMD to the newest version
-  msmd --version  show the version
+  msmd version    show the version
   msmd --help     show this help"""
+
+
+def duration(seconds):
+    """8.4 -> '8.4 s', 83 -> '1 min 23 s'."""
+    if seconds < 59.95:
+        return f"{seconds:.1f} s"
+    minutes, seconds = divmod(round(seconds), 60)
+    return f"{minutes} min {seconds} s"
 
 
 class Console:
@@ -43,7 +52,9 @@ class Console:
         self.held_logs = []       # bot output that arrived while the user was typing
         self.typing = False       # a line is open (set on the first key, cleared by Enter/Esc)
         self.running = True
-        self.choosing_model = False   # /model was typed: read_keys asks the questions
+        self.question = None      # /model or /tier was typed: read_keys runs this
+        self.started = None       # when the prompt for the current task was sent
+        self.last_sent = None     # when the newest message was sent
         self.last_state = "idle"
         agent.add_listener(self.on_event)
 
@@ -59,6 +70,10 @@ class Console:
         elif kind == "status":
             state = data["state"]
             if state == "idle" and self.last_state != "idle":
+                if self.started is not None:
+                    self.log(f"[done in {duration(time.monotonic() - self.started)}]")
+                # A message sent at the last moment is the next task.
+                self.started = None if self.agent.inbox.empty() else self.last_sent
                 self.log("[waiting for your next message]")
             elif state == "replanning":
                 self.log("[got your message: re-planning]")
@@ -100,13 +115,26 @@ class Console:
         if command in ("/quit", "/exit", "/q"):
             self.running = False
         elif command == "/clear":
+            self.started = None
             self.agent.clear()
             self.log("[conversation cleared]")
         elif command == "/model":
-            self.choosing_model = True
+            from .model import model_command
+            self.question = model_command
+        elif command.split() == ["/model", "default"]:
+            from .model import use_default
+            self.question = use_default
+        elif command.startswith("/model "):
+            self.log("[type /model to choose a model, or /model default for the standard one]")
+        elif command == "/tier":
+            from .model import tier_command
+            self.question = tier_command
         elif command in ("/help", "/?"):
             self.log(HELP)
         else:
+            self.last_sent = time.monotonic()
+            if self.started is None:
+                self.started = self.last_sent
             self.agent.send(line)
             if self.agent.manual_pause.is_set():
                 self.log("[queued: press Shift+P to start]")
@@ -122,18 +150,16 @@ class Console:
         self._flush_held()
         self.agent.release("typing")
 
-    def choose_model(self):
-        """/model: ask the same questions as `msmd model`, here in this
-        terminal. The bot holds still and its messages wait until it's done."""
-        from .model import CANCELLED, model_command
-
+    def ask_question(self, question):
+        """Run /model or /tier here in this terminal. The bot holds still and
+        its messages wait until it's done."""
         with self.lock:
             self.typing = True
             self.agent.hold("typing")
         try:
-            model_command(running=True)
+            question(running=True)
         except SystemExit:   # Ctrl+C at a question: back to MSMD, don't close it
-            print(CANCELLED)
+            print("Nothing changed.")
         except Exception as e:
             print(f"Couldn't change the model: {e}")
         finally:
@@ -146,9 +172,9 @@ class Console:
         import msvcrt
 
         while self.running:
-            if self.choosing_model:
-                self.choosing_model = False
-                self.choose_model()
+            if self.question:
+                question, self.question = self.question, None
+                self.ask_question(question)
             if not msvcrt.kbhit():
                 time.sleep(0.02)
                 continue
@@ -270,7 +296,9 @@ def run_command(args):
     if command in ("model", "--model"):
         from .model import model_command
         return model_command()
-    if command in ("--version", "-v", "-V", "version"):
+    # --version isn't shown in the help any more, but `msmd update` in 1.3.1 and
+    # older runs it on the version it just installed.
+    if command in ("version", "--version", "-v"):
         print(f"MSMD {__version__}")
         return 0
     if command in ("--help", "-h", "help", "/?"):
