@@ -2,7 +2,9 @@
 
 The schemas use OpenAI-style function calling with "strict": true, so the
 model's arguments always match the schema exactly (every property is listed in
-"required"; optional ones are nullable).
+"required"; optional ones are nullable). So that it doesn't have to write out
+unused options as null on every step, common steps also come in short forms
+(SHORT_FORMS).
 
 All coordinates the model uses are pixels in the (shrunken) screenshot it was
 shown. Computer.run() converts them to real screen pixels.
@@ -164,14 +166,51 @@ STEP_TOOLS = [
 
 ACTIONS_TOOL = "actions"
 
+# Shorter ways to write a step: the options it keeps. Those left out get the
+# defaults of the Computer method that runs it. Less to write is faster and
+# cheaper, as output is the slowest and most expensive part of a turn.
+SHORT_FORMS = {
+    "click": [("x", "y"), ("x", "y", "button", "action")],
+    "type": [("text", "x", "y", "submit"), ("text", "submit")],
+    "click_element": [("name",)],
+    "wait_for": [("name",)],
+    "hold": [("key",)],
+    "release": [("key",)],
+}
+SHORT_FORM_HELP = {
+    ("click", ("x", "y")): "a normal left click. Use this form for almost every click.",
+    ("click", ("x", "y", "button", "action")): "a right, middle or double click.",
+    ("type", ("text", "x", "y", "submit")): "click the text field at (x, y), then type.",
+    ("type", ("text", "submit")): "type where the cursor already is.",
+    ("click_element", ("name",)): "left-click it, any kind of control. Use this form by default.",
+    ("wait_for", ("name",)): "any kind of control, default wait. Use this form by default.",
+    ("hold", ("key",)): "hold a keyboard key.",
+    ("release", ("key",)): "release a keyboard key.",
+}
 
-def _step_schema(step_tool):
-    """A step tool's schema as one kind of item in the steps list: its own
-    parameters plus "tool", its name."""
+
+def _step_schemas(step_tool):
+    """A step tool's schemas as kinds of item in the steps list: its own
+    parameters plus "tool", its name. Short forms come first, then the full one."""
     fn = step_tool["function"]
-    props = {"tool": {"type": "string", "enum": [fn["name"]]}, **fn["parameters"]["properties"]}
-    return {"type": "object", "description": f"{fn['name']}: {fn['description']}",
-            "properties": props, "required": list(props), "additionalProperties": False}
+    name, params = fn["name"], fn["parameters"]["properties"]
+
+    def schema(props, description):
+        props = {"tool": {"type": "string", "enum": [name]}, **props}
+        return {"type": "object", "description": f"{name}: {description}",
+                "properties": props, "required": list(props), "additionalProperties": False}
+
+    short = []
+    for keep in SHORT_FORMS.get(name, []):
+        props = {}
+        for key in keep:   # an option that's kept has a real value, so never null
+            props[key] = {k: v for k, v in params[key].items() if k != "description"}
+            if isinstance(props[key]["type"], list):
+                props[key]["type"] = props[key]["type"][0]
+        if name == "click" and "action" in props:
+            props["action"]["enum"] = ["click", "double_click"]   # a drag needs its end point
+        short.append(schema(props, "short form: " + SHORT_FORM_HELP[name, keep]))
+    return short + [schema(params, fn["description"])]
 
 
 # The one tool the model sees. Models tend to make a single tool call per
@@ -192,8 +231,9 @@ TOOLS = [{
             "type": "object",
             "properties": {"steps": {
                 "type": "array",
-                "items": {"anyOf": [_step_schema(t) for t in STEP_TOOLS]},
-                "description": "The actions to run, in order.",
+                "items": {"anyOf": [s for t in STEP_TOOLS for s in _step_schemas(t)]},
+                "description": "The actions to run, in order. Use a step's short form "
+                               "unless you need the options it leaves out.",
             }, "done": {
                 "type": ["string", "null"],
                 "description": (

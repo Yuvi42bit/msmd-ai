@@ -100,7 +100,8 @@ def parse_steps(arguments, pos=None):
         pos = end
 
 
-def call_openrouter(messages, on_delta=None, cancel=None, on_tool_update=None):
+def call_openrouter(messages, on_delta=None, cancel=None, on_tool_update=None,
+                    model=CHAT_MODEL, provider=CHAT_PROVIDER):
     """Stream one answer from the model. on_delta(kind, text) gets each piece
     of thinking ("reasoning") and reply ("text") as it arrives.
     on_tool_update(calls, finished) is called whenever a tool call grows
@@ -112,14 +113,14 @@ def call_openrouter(messages, on_delta=None, cancel=None, on_tool_update=None):
         OPENROUTER_URL + "/chat/completions",
         headers=auth_headers(),
         json={
-            "model": CHAT_MODEL,
+            "model": model,
             "messages": messages,
             "tools": TOOLS,
             "tool_choice": "auto",
             "max_tokens": MAX_OUTPUT_TOKENS,
             "reasoning": ({"effort": "none"} if REASONING_EFFORT == "none"
                           else {"effort": REASONING_EFFORT, "summary": REASONING_SUMMARY}),
-            "provider": CHAT_PROVIDER,
+            "provider": provider,
             "stream": True,
         },
         timeout=REQUEST_TIMEOUT,
