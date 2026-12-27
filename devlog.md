@@ -87,3 +87,8 @@ Choose your own model, faster turns, and it runs where Windows blocks unsigned p
 
 - **Chat look:** the terminal looks like a chat app, in brown, blue and yellow, with the
   monkey at the top. `ui.py` draws it; the agent is unchanged.
+- **Textual (1.4.1):** the terminal UI is now a full-window [Textual](https://textual.textualize.io)
+  app with the same look. The monkey moves, the model at the top follows `/model` and `/tier`,
+  clicking the yellow MSMD hides its steps, and arrow keys edit what you type.
+- **Shift+P (1.4.1):** one listener for every window. It no longer depends on which window was in
+  front at startup, or on Caps Lock.
