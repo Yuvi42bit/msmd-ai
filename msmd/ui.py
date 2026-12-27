@@ -1,45 +1,32 @@
-"""How MSMD looks in the terminal: a chat, in brown, blue and yellow.
+"""How MSMD looks in the terminal: a full-window chat, in brown, blue and yellow,
+made with Textual (https://textual.textualize.io).
 
-Your messages are blue bubbles on the right, MSMD's answers are on the left with
-its actions under them, and a box to type in stays at the bottom. This file only
-draws; main.py decides what to show. Without color support (output sent to a
-file, NO_COLOR set) everything is plain text.
+The monkey, the model and its tier stay at the top, the chat scrolls in the
+middle, and the box to type in stays at the bottom. This file only draws and
+passes on what the user types; the Console in main.py decides what to show.
+
+Other threads never touch the app: they put things in Console.events, and
+ChatApp.tick() draws them.
 """
 
-import os
+import queue
 import re
-import shutil
-import sys
-import textwrap
+import time
 import unicodedata
 
-from . import mascot
+from rich.text import Text
+from textual import events
+from textual.app import App
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.widgets import Input, Static
 
-BLUE, YELLOW = (93, 173, 226), (255, 214, 10)
-BROWN, TAN = (160, 105, 55), (208, 165, 115)
-BUBBLE, WHITE = (28, 84, 138), (255, 255, 255)
-MAX_WIDTH = 96
+from . import __version__, mascot
+
+BLUE, YELLOW, BROWN, TAN = "#5dade2", "#ffd60a", "#a06937", "#d0a573"
 DOTS = ("●    ", "● ●  ", "● ● ●")      # the "typing" dots while MSMD works
-HINT = "Shift+P pause  ·  hold Shift to talk  ·  /help"
-INPUT_ROW = 3     # the typing line's place in the box: blank, status, border, typing line, border, hint
-
-
-def enable_colors():
-    """True if the terminal understands colors and cursor movement."""
-    if os.environ.get("NO_COLOR") or not sys.stdout.isatty():
-        return False
-    if sys.platform != "win32":
-        return True
-    import ctypes
-    from ctypes import wintypes
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.GetStdHandle.restype = wintypes.HANDLE
-    kernel32.GetConsoleMode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
-    kernel32.SetConsoleMode.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-    handle, mode = kernel32.GetStdHandle(-11 & 0xFFFFFFFF), wintypes.DWORD()
-    if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
-        return False
-    return bool(kernel32.SetConsoleMode(handle, mode.value | 0x0004))   # VIRTUAL_TERMINAL_PROCESSING
+HINT = "Shift+P pause  ·  hold Shift to talk  ·  click MSMD to show or hide its steps  ·  /help"
+PLACEHOLDER = "Message MSMD"
 
 
 def clean(text):
@@ -48,195 +35,355 @@ def clean(text):
     return "".join(c for c in text if c == "\n" or unicodedata.category(c) != "Cc")
 
 
-def cells(text):
-    """How many columns the text takes up."""
-    return sum(0 if unicodedata.combining(c) else
-               2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
+def label(text, color=None, classes=None):
+    """Text exactly as it is: "[...]" in it isn't formatting."""
+    widget = Static(clean(text), markup=False, classes=classes)
+    if color:
+        widget.styles.color = color
+    return widget
 
 
-def wrap(text, width):
-    lines = []
-    for paragraph in clean(text).split("\n"):
-        for line in textwrap.wrap(paragraph, width) or [""]:
-            while cells(line) > width:   # wide characters: textwrap counts them as one column
-                cut = len(line)
-                while cells(line[:cut]) > width:
-                    cut -= 1
-                lines.append(line[:cut])
-                line = line[cut:]
-            lines.append(line)
-    return lines
+def draw_sprite(grid):
+    """A mascot frame as text. Each character shows two pixels, one above the other."""
+    picture = Text(no_wrap=True)
+    for y in range(0, mascot.HEIGHT, 2):
+        for top, bottom in zip(grid[y], grid[y + 1]):
+            if top == bottom == ".":
+                picture.append(" ")
+            elif top == ".":
+                picture.append("▄", mascot.PALETTE[bottom])
+            else:
+                on = "" if bottom == "." else f" on {mascot.PALETTE[bottom]}"
+                picture.append("▀", mascot.PALETTE[top] + on)
+        picture.append("\n")
+    picture.right_crop(1)
+    return picture
 
 
-class Screen:
-    """Draws the chat. Not thread-safe: the caller holds a lock."""
+class Monkey(Static):
+    """The pop-up's monkey, with the same animations."""
 
-    def __init__(self, fancy=None):
-        self.fancy = enable_colors() if fancy is None else fancy
-        self.box = False          # the typing box is on screen
-        self.speaker = None       # who the last thing shown was from, for the spacing
-        self._drawn = None        # what the box looks like now
-        self._last_box = ()
-        try:
-            sys.stdout.reconfigure(errors="replace")
-        except (AttributeError, ValueError):
-            pass
+    PICTURES = {state: [(draw_sprite(grid), ms / 1000) for grid, ms in frames]
+                for state, frames in mascot.ANIMATIONS.items()}
 
-    # --- helpers ---
-    def width(self):
-        return max(24, min(MAX_WIDTH, shutil.get_terminal_size((80, 24)).columns - 1))
+    def __init__(self):
+        super().__init__(id="monkey")
+        self.state = None
+        self.frame = 0
+        self.until = 0.0      # when the next frame is due
 
-    def paint(self, text, color, bold=False, background=None):
-        if not self.fancy or not text:
-            return text
-        codes = ["1"] if bold else []
-        codes.append("38;2;%d;%d;%d" % color)
-        if background:
-            codes.append("48;2;%d;%d;%d" % background)
-        return f"\x1b[{';'.join(codes)}m{text}\x1b[0m"
-
-    def _write(self, text):
-        sys.stdout.write(text)
-        sys.stdout.flush()
-
-    def _print(self, lines):
-        """Add lines to the chat, above the typing box."""
-        box = self.box
-        self.hide_box()
-        self._write("".join(line + "\n" for line in lines))
-        if box:
-            self.show_box(*self._last_box)
-
-    def _gap(self, speaker):
-        """A blank line when someone else starts talking."""
-        new, self.speaker = speaker != self.speaker, speaker
-        return [""] if new else []
-
-    def _msmd(self, speaker):
-        """The gap before MSMD's own lines, with its name if it wasn't the last to talk."""
-        named = self.speaker in ("reply", "action")
-        return self._gap(speaker) + ([] if named else [self.paint("● MSMD", YELLOW, bold=True)])
-
-    # --- the chat ---
-    def header(self, version, model, tier):
-        about = [self.paint("MSMD", YELLOW, bold=True) + self.paint(f"  {version}", BROWN),
-                 self.paint("Monkey See Monkey Do", TAN), "",
-                 self.paint(clean(model), BLUE) + self.paint(f"  {clean(tier)}", BROWN)]
-        if not self.fancy:
-            self._print(about)
+    def animate_as(self, state):
+        now = time.monotonic()
+        if state != self.state:
+            self.state, self.frame = state, 0
+        elif now < self.until or len(self.PICTURES[state]) == 1:
             return
-        logo = self.logo()
-        about = [""] * ((len(logo) - len(about)) // 2) + about
-        about += [""] * (len(logo) - len(about))
-        self._print([""] + [f" {left}   {right}" for left, right in zip(logo, about)])
+        else:
+            self.frame = (self.frame + 1) % len(self.PICTURES[state])
+        picture, seconds = self.PICTURES[state][self.frame]
+        self.until = now + seconds
+        self.update(picture)
 
-    def logo(self):
-        """The pop-up's monkey, sitting still. Each character shows two pixels,
-        one above the other."""
-        grid = [row[:16] for row in mascot.ANIMATIONS["pause"][0][0]]
-        while not grid[-1].strip("."):
-            grid.pop()
-        if len(grid) % 2:
-            grid.append("." * 16)
-        rgb = {k: tuple(int(v[i:i + 2], 16) for i in (1, 3, 5)) for k, v in mascot.PALETTE.items()}
-        lines = []
-        for top, bottom in zip(grid[::2], grid[1::2]):
-            line = ""
-            for a, b in zip(top, bottom):
-                if a == b == ".":
-                    line += " "
-                elif a == ".":
-                    line += self.paint("▄", rgb[b])
-                else:
-                    line += self.paint("▀", rgb[a], background=rgb.get(b))
-            lines.append(line)
-        return lines
 
-    def user(self, text):
-        """Your message: a bubble on the right."""
-        width = self.width()
-        lines = wrap(text, max(16, width * 2 // 3))
-        inner = max(cells(line) for line in lines)
-        out = self._gap(object())
-        if not self.fancy:
-            self._print(out + ["You: " + "\n     ".join(lines)])
-            return
-        for line in lines:
-            bubble = f"  {line}{' ' * (inner - cells(line))}  "
-            out.append(" " * max(0, width - inner - 4) + self.paint(bubble, WHITE, background=BUBBLE))
-        self._print(out)
+class Name(Static):
+    """The yellow "MSMD" over its answer: click it to show or hide what it did."""
 
-    def reply(self, text):
-        """MSMD's answer, on the left."""
-        out = self._msmd("reply")
-        self._print(out + ["  " + line for line in wrap(text, self.width() - 2)])
+    def on_click(self):
+        self.parent.toggle()
+
+
+class Entry(Vertical):
+    """One entry in the chat."""
+
+
+class Task(Entry):
+    """What MSMD did and said for one message."""
+
+    def __init__(self):
+        self.name_line = Name("", markup=False, classes="name")
+        self.steps = Vertical(classes="steps empty")
+        self.count = 0            # actions done
+        self.answer = None        # its last message: the answer, unless it goes on working
+        super().__init__(self.name_line, self.steps)
+        self._draw_name()
+
+    def _draw_name(self):
+        text = Text("● MSMD", f"bold {YELLOW}")
+        if self.steps.children or self.count:
+            steps = f"{self.count} step{'' if self.count == 1 else 's'}" if self.count else "details"
+            text.append(f"  {'▼ hide' if self.steps.display else '► show'} {steps}", BROWN)
+        self.name_line.update(text)
+
+    def toggle(self):
+        if self.count or self.steps.children:
+            self.steps.display = not self.steps.display
+            self._draw_name()
+
+    def _add_step(self, widget):
+        """Add to the part that can be hidden."""
+        self._keep_working()
+        self.steps.remove_class("empty")
+        self.steps.mount(widget)
+
+    def _keep_working(self):
+        """It said something and then carried on: that wasn't the answer yet."""
+        if self.answer:
+            text, self.answer = self.answer, None
+            text.remove()
+            self.steps.remove_class("empty")
+            self.steps.mount(label(text.said))
 
     def action(self, text):
-        """Something MSMD does on the computer."""
-        out = self._msmd("action")
-        lines = wrap(text, self.width() - 4)
-        out.append(self.paint("  └ ", BROWN) + self.paint(lines[0], TAN))
-        self._print(out + ["    " + self.paint(line, TAN) for line in lines[1:]])
+        self._add_step(label("└ " + text, TAN))
+        self.count += 1
+        self._draw_name()
+
+    def note(self, text):
+        self._add_step(label("· " + text, TAN))
+        self._draw_name()
+
+    def reply(self, text, final):
+        if not final:
+            self._add_step(label(text))
+            self._draw_name()
+            return
+        self._keep_working()
+        self.answer = label(text, classes="answer")
+        self.answer.said = text
+        self.mount(self.answer)
 
     def done(self, time_taken):
-        self._print([self.paint(f"  Done in {time_taken}", BROWN)])
+        if not self.answer:
+            self.mount(label("Task done"))
+        self.mount(label(f"Done in {time_taken}", BROWN))
 
-    def note(self, text, important=False):
-        """A message from the program itself."""
+
+class ChatApp(App):
+    ENABLE_COMMAND_PALETTE = False
+    VERTICAL_BREAKPOINTS = [(0, "-short"), (24, "-tall")]     # a small window: no monkey
+    BINDINGS = [
+        Binding("ctrl+c", "copy_or_quit", priority=True),
+        Binding("ctrl+q", "leave", priority=True),
+        Binding("escape", "cancel", priority=True),
+        Binding("pageup", "scroll_chat(-1)", priority=True),
+        Binding("pagedown", "scroll_chat(1)", priority=True),
+    ]
+    CSS = f"""
+    Screen {{ background: #0c0c0c; color: #e8e8e8; }}
+    #top {{ height: 9; padding: 0 2; }}
+    #monkey {{ width: 23; }}
+    #about {{ padding-top: 2; height: auto; }}
+    .-short #top {{ height: 1; }}
+    .-short #monkey {{ display: none; }}
+    .-short #about {{ padding-top: 0; }}
+    #chat {{ height: 1fr; padding: 0 2; background: #0c0c0c;
+             scrollbar-size-vertical: 1; scrollbar-color: {BROWN}; scrollbar-background: #0c0c0c;
+             scrollbar-color-hover: {TAN}; scrollbar-color-active: {YELLOW};
+             scrollbar-background-hover: #0c0c0c; scrollbar-background-active: #0c0c0c; }}
+    Entry {{ height: auto; border-top: solid {TAN}; padding: 0 1; }}
+    Entry Static {{ height: auto; }}
+    .you {{ align-horizontal: right; }}
+    .you Static {{ width: auto; max-width: 75%; color: {BLUE}; }}
+    .name {{ width: auto; }}
+    .name:hover {{ background: #2a2118; }}
+    .steps {{ height: auto; padding-left: 2; }}
+    Task > Static {{ padding-left: 2; }}
+    Task > .name {{ padding-left: 0; }}
+    .steps {{ margin-bottom: 1; }}
+    .empty {{ display: none; }}
+    #status {{ height: 1; padding: 0 3; margin-top: 1; }}
+    #frame {{ border: round {BROWN}; height: 3; margin: 0 1; padding: 0 1; }}
+    #frame Static {{ width: 2; color: {YELLOW}; text-style: bold; }}
+    #box, #box:focus {{ border: none; height: 1; width: 1fr; padding: 0;
+                       background: #0c0c0c; background-tint: transparent; }}
+    #box > .input--placeholder {{ color: {BROWN}; }}
+    #box > .input--cursor {{ background: {YELLOW}; color: #0c0c0c; text-style: none; }}
+    #hint {{ height: 1; padding: 0 3; color: {BROWN}; }}
+    """
+
+    def __init__(self, bot):
+        super().__init__()
+        self.bot = bot
+        self.current = None          # the Task that MSMD's actions and answers go into
+        self.questions = None     # the entry for /model's or /tier's questions
+        self.shown = {}           # what the changing lines say now
+
+    def compose(self):
+        yield Horizontal(Monkey(), Static(id="about"), id="top")
+        chat = VerticalScroll(id="chat")
+        chat.can_focus = False    # typing always goes to the box
+        yield chat
+        yield Static(id="status")
+        yield Horizontal(Static("›"), Input(placeholder=PLACEHOLDER, id="box"), id="frame")
+        yield Static(HINT, id="hint", markup=False)
+
+    async def on_mount(self):
+        self.chat = self.query_one("#chat")
+        self.box = self.query_one("#box")
+        self.monkey = self.query_one(Monkey)
+        self.box.focus()
+        await self.tick()
+        self.set_interval(0.05, self.tick)
+
+    # --- drawing ---
+    async def tick(self):
+        """Draw what other threads reported, and move what moves."""
+        bot = self.bot
+        if not bot.running:
+            self.exit()
+            return
+        while True:
+            try:
+                what, args = bot.events.get_nowait()
+            except queue.Empty:
+                break
+            await getattr(self, "show_" + what)(*args)
+        # Stay at the newest message, unless the user scrolls up. Not before the
+        # chat fills the window: Textual would push it down to the bottom.
+        if (self.chat.max_scroll_y > 0) != self.chat.is_anchored:
+            self.chat.anchor(not self.chat.is_anchored)
+            if not self.chat.is_anchored:
+                self.chat.scroll_y = 0
+        if not self.box.has_focus:
+            self.box.focus()
+
+        key, status, dots = bot.status()
+        self.monkey.animate_as(mascot.FOR_STATUS[key])
+        line = Text(no_wrap=True, overflow="ellipsis")
+        if dots:
+            line.append(DOTS[int(time.monotonic() * 2.5) % len(DOTS)] + "  ", YELLOW)
+        line.append(clean(status), TAN)
+        self._set("#status", line)
+
+        model, tier = bot.model()
+        about = Text(no_wrap=True, overflow="ellipsis")
+        about.append("MSMD", f"bold {YELLOW}").append(f"  {__version__}", BROWN)
+        about.append("  " if self.size.height < 24 else "\nMonkey See Monkey Do\n\n", TAN)
+        about.append(clean(model), BLUE).append(f"  {clean(tier)}", BROWN)
+        self._set("#about", about)
+
+    def _set(self, selector, text):
+        """Update a line only if it changed."""
+        if self.shown.get(selector) != (text.plain):
+            self.shown[selector] = text.plain
+            self.query_one(selector).update(text)
+
+    def _entry(self, *widgets, classes=None):
+        self.chat.mount(Entry(*widgets, classes=classes))
+
+    async def _current(self):
+        if self.current is None:
+            self.current = Task()
+            await self.chat.mount(self.current)   # it must be there before anything goes into it
+        return self.current
+
+    # Each of these draws one kind of event from Console.show().
+    async def show_user(self, text):
+        self.current = None
+        self._entry(label(text), classes="you")
+        if self.chat.is_anchored:
+            self.chat.anchor()    # you sent something: go back to the newest message
+
+    async def show_action(self, text):
+        (await self._current()).action(text)
+
+    async def show_reply(self, text, final):
+        (await self._current()).reply(text, final)
+
+    async def show_done(self, time_taken):
+        (await self._current()).done(time_taken)
+        self.current = None
+
+    async def show_note(self, text, important):
         text = clean(text).strip()
         if text.startswith("[") and text.endswith("]"):
             text = text[1:-1]
-        color = YELLOW if important else TAN
-        lines = wrap(text, self.width() - 4)
-        self._print(self._gap("note") + [self.paint("  " + ("! " if important else "· ") + lines[0], color)]
-                    + [self.paint("    " + line, color) for line in lines[1:]])
+        if important:             # stays visible when the steps are hidden
+            where = self.current or self.chat
+            where.mount(label("! " + text, YELLOW) if self.current else Entry(label("! " + text, YELLOW)))
+        elif self.current:
+            self.current.note(text)
+        else:
+            self._entry(label("· " + text, TAN))
 
-    def help(self, text):
-        self._print(self._gap("help") + [self.paint("  " + line, TAN) for line in clean(text).split("\n")])
+    async def show_help(self, text):
+        self._entry(label(text, TAN))
 
-    # --- questions (/model, /tier), which print and read input themselves ---
-    def start_questions(self):
-        self.hide_box()
-        self.speaker = None
-        self._write("\n" + ("\x1b[38;2;%d;%d;%dm" % TAN if self.fancy else ""))
+    async def show_said(self, text):
+        """Something /model or /tier says."""
+        if self.questions is None:
+            self.questions = Entry()
+            await self.chat.mount(self.questions)
+        self.questions.mount(label(text, TAN))
 
-    def end_questions(self):
-        self.speaker = "questions"
-        if self.fancy:
-            self._write("\x1b[0m")
+    async def show_answered(self, text):
+        self.questions.mount(label("› " + text, BLUE))
 
-    # --- the typing box ---
-    def show_box(self, typed="", status="", dots=None):
-        """Draw the box, or redraw it if anything in it changed. `status` is
-        shown above it, with moving dots if `dots` (a counter) is given."""
-        self._last_box = (typed, status, dots)
-        if not self.fancy:
-            return
-        width = self.width()
-        # A long line scrolls sideways: show its end.
-        typed, room = clean(typed), width - 7
-        while cells(typed) > room:
-            typed = typed[1:]
-        if status:
-            moving = self.paint(DOTS[dots % len(DOTS)] + " ", YELLOW) if dots is not None else ""
-            status = " " + moving + self.paint(clean(status), TAN)
-        hint = HINT if len(HINT) + 2 < width else "/help"
-        placeholder = "" if typed else "Message MSMD"[:room]
-        edge = self.paint("│", BROWN)
-        lines = ["", status,
-                 self.paint("┌" + "─" * (width - 2) + "┐", BROWN),
-                 f"{edge} {self.paint('›', YELLOW, bold=True)} {typed}{self.paint(placeholder, BROWN)}"
-                 + " " * (width - 5 - cells(typed) - len(placeholder)) + edge,
-                 self.paint("└" + "─" * (width - 2) + "┘", BROWN),
-                 self.paint("  " + hint, BROWN)]
-        if self.box and lines == self._drawn:
-            return
-        up = f"\r\x1b[{INPUT_ROW}A" if self.box else ""
-        back = f"\x1b[{len(lines) - 1 - INPUT_ROW}A\r\x1b[{4 + cells(typed)}C"
-        self._write(up + "\n".join(line + "\x1b[K" for line in lines) + back)
-        self.box, self._drawn = True, lines
+    async def show_asking(self, prompt):
+        await self.show_said(prompt)
+        self.box.placeholder = "Type your answer (Esc to cancel)"
+        self.box.value = ""
 
-    def hide_box(self):
-        if self.box:
-            self._write(f"\r\x1b[{INPUT_ROW}A\x1b[J")
-        self.box = False
+    async def show_asked(self):
+        """The questions are over."""
+        self.questions = None
+        self.box.placeholder = PLACEHOLDER
+
+    async def show_remove_pause_key(self):
+        """The "p" of Shift+P got into the box: take it out."""
+        if self.box.value in ("p", "P"):
+            self.box.value = ""
+
+    # --- typing ---
+    async def on_event(self, event):
+        if isinstance(event, (events.Key, events.Paste)) and self.bot.ignore_keys():
+            return                # the bot is pressing keys; don't treat them as the user's
+        if isinstance(event, events.Key) and event.character:
+            if event.character in "pP" and self.bot.is_pause_key(self.box.value):
+                return
+            if event.is_printable:
+                self.bot.typed_here()
+        if isinstance(event, events.Paste):   # the box has one line, and would drop the others
+            event = events.Paste(" ".join(event.text.split("\n")).replace("\r", ""))
+        await super().on_event(event)
+
+    def on_input_changed(self, event):
+        self.bot.typing_changed(event.value)
+
+    def on_input_submitted(self, event):
+        line, self.box.value = event.value, ""
+        self.bot.entered(line)
+
+    def action_cancel(self):
+        """Esc: throw away the line, or leave the questions if it's empty."""
+        if self.box.value:
+            self.box.value = ""
+        else:
+            self.bot.cancel_question()
+
+    def action_copy_or_quit(self):
+        """Ctrl+C: copy the selected text. With nothing selected, leave."""
+        text = self.screen.get_selected_text() or self.box.selected_text
+        if text:
+            self.copy_to_clipboard(text)
+            self.screen.clear_selection()
+        elif not self.bot.cancel_question():
+            self.exit()
+
+    def copy_to_clipboard(self, text):
+        self.bot.copy(text)
+
+    def action_leave(self):
+        self.exit()
+
+    def action_scroll_chat(self, direction):
+        if direction < 0:
+            self.chat.release_anchor()   # reading back: new messages don't scroll it
+            self.chat.scroll_page_up(animate=False)
+        else:
+            self.chat.scroll_page_down(animate=False, on_complete=self._at_the_end)
+
+    def _at_the_end(self):
+        """Back at the newest message: follow new ones again."""
+        if self.chat.is_vertical_scroll_end:
+            self.chat.anchor()
