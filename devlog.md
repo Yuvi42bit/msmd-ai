@@ -80,3 +80,5 @@ Choose your own model, faster turns, and it runs where Windows blocks unsigned p
 - **Task time (1.3.2):** the terminal shows how long each task took, from the prompt to the end.
 - **`/tier` (1.3.2)** changes only the tier, and **`/model default`** goes straight back to terra on flex.
 - **`msmd version` (1.3.2)** replaces `msmd --version`.
+- **Chat look (1.3.2):** the terminal looks like a chat app, in brown, blue and yellow, with the
+  monkey at the top. `ui.py` draws it; the agent is unchanged.
