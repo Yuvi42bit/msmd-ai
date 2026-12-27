@@ -77,11 +77,11 @@ function Install-Msmd {
 
     # 3. MSMD, with the msmd command on PATH
     Say "Installing MSMD from $Source..."
-    & uv tool install --upgrade --force --python ">=$MinPython" $Source
+    & uv tool install --upgrade --force --reinstall --refresh --python ">=$MinPython" $Source
     if ($LASTEXITCODE -ne 0 -and -not $env:MSMD_SOURCE) {
         Say "Couldn't get MSMD from PyPI; installing the newest version from GitHub instead..."
         $Source = $FallbackSource
-        & uv tool install --upgrade --force --python ">=$MinPython" $Source
+        & uv tool install --upgrade --force --reinstall --refresh --python ">=$MinPython" $Source
     }
     if ($LASTEXITCODE -ne 0) { Fail "couldn't install MSMD from $Source." }
 
