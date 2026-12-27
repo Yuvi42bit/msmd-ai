@@ -149,7 +149,7 @@ def _ask_model(models, ask):
 def _ask_tier(model, tiers, ask, can_keep=False):
     """Ask which of `tiers` to use. Returns the provider setting ({}: Default),
     or None to keep the current one (Enter, if can_keep)."""
-    options = [("Default", model["pricing"], "OpenRouter picks the provider")]
+    options = [("Default", model["pricing"], "default provider")]
     options += [(name, pricing, TIERS[name.split("/")[-1]]) for name, pricing in tiers]
     now = tier_name(config.CHAT_PROVIDER) if model["id"] == config.CHAT_MODEL else None
     width = max(len(name) for name, _, _ in options)
