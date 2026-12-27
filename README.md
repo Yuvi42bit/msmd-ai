@@ -32,7 +32,8 @@ Other commands:
 | Command | What it does |
 | --- | --- |
 | `msmd key` | Show your API key and change it |
-| `msmd update` | Update MSMD to the newest version (keeps your API key) |
+| `msmd model` | Choose which AI model MSMD uses (any suitable one on OpenRouter) |
+| `msmd update` | Update MSMD to the newest version (keeps your API key and model) |
 | `msmd --help` | List the commands |
 
 MSMD controls your real mouse and keyboard, so press Shift+P if you need it to stop.

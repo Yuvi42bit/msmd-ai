@@ -51,3 +51,19 @@ Faster, and installable by anyone with one command.
 - **Commands:** `msmd key` shows the key and lets you change it; `msmd update` updates MSMD and
   keeps the key. If the key is rejected or the balance runs out mid-task, MSMD pauses and says
   how to fix it, and picks up a new key without restarting.
+
+---
+
+## v1.2.0
+
+Choose your own model, faster turns, and it runs where Windows blocks unsigned programs.
+
+- **`msmd model`:** asks for an OpenRouter model ID and suggests the closest one if it doesn't
+  exist. It checks the model can see images, use tools, follow strict formats and hold enough
+  context, asks which tier to use, then tests whether it clicks in the right places. The choice
+  is saved next to the API key, so updates keep it.
+- **Speed (1.1.3):** the model acts without writing a sentence first, and common steps have short
+  forms without unused options.
+- **Launcher (1.1.2):** `msmd` starts through Python, because Smart App Control can block the
+  unsigned `msmd.exe` that uv makes.
+- **Cost (1.1.1):** terra runs on the flex tier, a quarter of the fast tier's price.

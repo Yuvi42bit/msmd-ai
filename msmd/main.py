@@ -28,7 +28,8 @@ USAGE = f"""MSMD {__version__} - Monkey See Monkey Do, an AI that uses your Wind
 
   msmd            start MSMD
   msmd key        show your OpenRouter API key, and change it
-  msmd update     update MSMD to the newest version (keeps your API key)
+  msmd model      choose which AI model MSMD uses
+  msmd update     update MSMD to the newest version (keeps your API key and model)
   msmd --version  show the version
   msmd --help     show this help"""
 
@@ -241,6 +242,9 @@ def run_command(args):
     if command in ("key", "--key", "api-key"):
         from .apikey import key_command
         return key_command()
+    if command in ("model", "--model"):
+        from .model import model_command
+        return model_command()
     if command in ("--version", "-v", "-V", "version"):
         print(f"MSMD {__version__}")
         return 0
