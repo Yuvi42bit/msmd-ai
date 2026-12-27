@@ -87,15 +87,17 @@ def update():
         return 1
 
     print("Updating MSMD...", flush=True)
-    here = {"cwd": SOURCE_DIR} if kind == "git" else {}
+    # Python looks for msmd in the current folder first, and the user may be in
+    # one that has another copy of it.
+    folder = SOURCE_DIR if kind == "git" else os.path.dirname(sys.executable)
     code, output = _run(command)
     if code == 0 and kind == "uv":
-        code, output = _run([sys.executable, "-m", "msmd", "install-launcher"])
+        code, output = _run([sys.executable, "-m", "msmd", "install-launcher"], cwd=folder)
     if code == 0 and kind == "git":
         code, output = _run([sys.executable, "-m", "pip", "install", "-q", "-r",
                              os.path.join(SOURCE_DIR, "requirements.txt")])
     if code == 0:
-        code, output = _run([sys.executable, "-m", "msmd", "--version"], **here)
+        code, output = _run([sys.executable, "-m", "msmd", "--version"], cwd=folder)
     if code != 0:
         print(output)
         print("The update failed (see above). Close every other MSMD window and try again.")
