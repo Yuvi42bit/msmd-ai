@@ -235,6 +235,9 @@ def run_command(args):
     if command in ("update", "upgrade", "--update"):
         from .updater import update
         return update()
+    if command == "install-launcher":   # used by the installer and `msmd update`
+        from .launcher import launcher_command
+        return launcher_command()
     if command in ("key", "--key", "api-key"):
         from .apikey import key_command
         return key_command()
