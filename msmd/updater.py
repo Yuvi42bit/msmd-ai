@@ -97,7 +97,7 @@ def update():
         code, output = _run([sys.executable, "-m", "pip", "install", "-q", "-r",
                              os.path.join(SOURCE_DIR, "requirements.txt")])
     if code == 0:
-        code, output = _run([sys.executable, "-m", "msmd", "--version"], cwd=folder)
+        code, output = _run([sys.executable, "-m", "msmd", "version"], cwd=folder)
     if code != 0:
         print(output)
         print("The update failed (see above). Close every other MSMD window and try again.")

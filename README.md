@@ -26,6 +26,8 @@ Then type what you want it to do and press Enter, for example
 | Hold Shift | Dictate your prompt: hold Shift, speak, then let go |
 | Shift+P | Pause or unpause the agent |
 | `/model` | Choose which AI model MSMD uses |
+| `/model default` | Go back to the standard model and tier |
+| `/tier` | Choose the model's tier: cheaper or faster |
 | `/quit` or Ctrl+C | Close MSMD |
 
 Other commands:
@@ -35,6 +37,7 @@ Other commands:
 | `msmd key` | Show your API key and change it |
 | `msmd model` | The same as `/model`, without starting MSMD |
 | `msmd update` | Update MSMD to the newest version |
+| `msmd version` | Show the version |
 | `msmd --help` | List the commands |
 
 MSMD controls your real mouse and keyboard, so press Shift+P if you need it to stop.

@@ -6,7 +6,8 @@ typing to steer it at any time.
   Hold Shift   talk to the bot: hold Shift on its own, speak, release
   Shift+P      pause / resume (anywhere; in this terminal, on an empty line)
   Esc          throw away the line you're typing
-  /model       choose which AI model to use
+  /model       choose which AI model to use (/model default: back to the standard one)
+  /tier        choose the model's tier: cheaper or faster
   /clear       forget the conversation and start fresh
   /quit        exit (or Ctrl+C)
 
@@ -19,7 +20,9 @@ import threading
 import time
 
 from . import __version__
-from .config import CHAT_MODEL, VERSION
+from .config import CHAT_MODEL, CHAT_PROVIDER
+from .overlay import describe_tool
+from .ui import Screen
 
 SHOW_OVERLAY = True   # the pop-up at the top of the screen (only you see it)
 
@@ -31,68 +34,107 @@ USAGE = f"""MSMD {__version__} - Monkey See Monkey Do, an AI that uses your Wind
   msmd key        show your OpenRouter API key, and change it
   msmd model      choose which AI model MSMD uses
   msmd update     update MSMD to the newest version
-  msmd --version  show the version
+  msmd version    show the version
   msmd --help     show this help"""
 
 
+def duration(seconds):
+    """8.4 -> '8.4 s', 83 -> '1 min 23 s'."""
+    if seconds < 59.95:
+        return f"{seconds:.1f} s"
+    minutes, seconds = divmod(round(seconds), 60)
+    return f"{minutes} min {seconds} s"
+
+
 class Console:
-    def __init__(self, agent):
+    """The chat in the terminal. ui.py draws it."""
+
+    STATUS = {"thinking": "Thinking", "acting": "Working", "replanning": "Got it, re-planning"}
+
+    def __init__(self, agent, fancy=None):
         self.agent = agent
-        self.lock = threading.Lock()
+        self.screen = Screen(fancy)
+        self.lock = threading.RLock()
         self.buffer = []          # what the user is typing
-        self.held_logs = []       # bot output that arrived while the user was typing
+        self.held = []            # what to show once the user has finished typing or choosing
         self.typing = False       # a line is open (set on the first key, cleared by Enter/Esc)
+        self.asking = False       # /model or /tier is asking its questions
+        self.voice = ""           # what dictation is doing, for the status line
         self.running = True
-        self.choosing_model = False   # /model was typed: read_keys asks the questions
+        self.question = None      # /model or /tier was typed: read_keys runs this
+        self.started = None       # when the prompt for the current task was sent
+        self.last_sent = None     # when the newest message was sent
         self.last_state = "idle"
         agent.add_listener(self.on_event)
 
     def on_event(self, kind, data):
-        """Print what the agent reports."""
+        """Show what the agent reports."""
         if kind == "done" and data["text"]:
-            self.log(f"AI: {data['text']}")
+            self.show("reply", data["text"])
         elif kind == "tool":
-            args = ", ".join(f"{k}={v!r}" for k, v in data["args"].items() if v is not None)
-            self.log(f"  -> {data['name']}({args if len(args) <= 120 else args[:117] + '...'})")
+            self.show("action", describe_tool(data["name"], data["args"]))
         elif kind == "notice":
             self.log(data["text"])
         elif kind == "status":
             state = data["state"]
             if state == "idle" and self.last_state != "idle":
-                self.log("[waiting for your next message]")
-            elif state == "replanning":
-                self.log("[got your message: re-planning]")
+                if self.started is not None:
+                    self.show("done", duration(time.monotonic() - self.started))
+                # A message sent at the last moment is the next task.
+                self.started = None if self.agent.inbox.empty() else self.last_sent
             self.last_state = state
 
     # --- output ---
-    def log(self, text):
+    def show(self, what, *args):
+        """Add something to the chat: one of Screen's methods and its arguments."""
         with self.lock:
-            if self.typing:
-                self.held_logs.append(text)
+            # Plain text has no typing box to print above, so it waits for the line to end.
+            if self.asking or (self.typing and not self.screen.fancy):
+                self.held.append((what, args))
             else:
-                print(text, flush=True)
+                getattr(self.screen, what)(*args)
+
+    def log(self, text):
+        self.show("note", text, "error" in text.lower() or "(HTTP " in text)
 
     def _flush_held(self):
-        for text in self.held_logs:
-            print(text)
-        self.held_logs.clear()
-        sys.stdout.flush()
+        held, self.held = self.held, []
+        for what, args in held:
+            getattr(self.screen, what)(*args)
+
+    def status(self):
+        """The line above the typing box, and its moving dots (None: no dots)."""
+        dots = int(time.monotonic() * 2.5)
+        if self.voice:
+            return self.voice, dots
+        if self.agent.manual_pause.is_set():
+            return "Paused. Press Shift+P to resume", None
+        if self.typing and self.last_state in self.STATUS:
+            return "Waiting while you type", None
+        if self.last_state in self.STATUS:
+            seconds = "" if self.started is None else f"  {int(time.monotonic() - self.started)} s"
+            return self.STATUS[self.last_state] + seconds, dots
+        return "", None
+
+    def refresh(self):
+        with self.lock:
+            if not self.asking:
+                self.screen.show_box("".join(self.buffer), *self.status())
 
     # --- pause ---
     def toggle_pause(self):
         agent = self.agent
         if agent.manual_pause.is_set():
             agent.manual_pause.clear()
-            if agent.busy or not agent.inbox.empty():
+            if not self.screen.fancy:   # otherwise the status line shows it
                 self.log("[resumed]")
-            else:
-                self.log("[resumed: nothing to do yet, type an instruction]")
         else:
             agent.manual_pause.set()
-            self.log("[paused: type to give instructions, Shift+P to resume]")
+            if not self.screen.fancy:
+                self.log("[paused: type to give instructions, Shift+P to resume]")
 
     # --- input ---
-    def submit(self, line):
+    def submit(self, line, voice=False):
         line = line.strip()
         if not line:
             return
@@ -100,21 +142,42 @@ class Console:
         if command in ("/quit", "/exit", "/q"):
             self.running = False
         elif command == "/clear":
+            self.started = None
             self.agent.clear()
-            self.log("[conversation cleared]")
+            self.log("Conversation cleared")
         elif command == "/model":
-            self.choosing_model = True
+            from .model import model_command
+            self.question = model_command
+        elif command.split() == ["/model", "default"]:
+            from .model import use_default
+            self.question = use_default
+        elif command.startswith("/model "):
+            self.log("Type /model to choose a model, or /model default for the standard one")
+        elif command == "/tier":
+            from .model import tier_command
+            self.question = tier_command
         elif command in ("/help", "/?"):
-            self.log(HELP)
+            self.show("help", HELP)
         else:
+            if self.screen.fancy or voice:   # plain text: the line you typed is already there
+                self.show("user", line)
+            self.last_sent = time.monotonic()
+            if self.started is None:
+                self.started = self.last_sent
             self.agent.send(line)
             if self.agent.manual_pause.is_set():
-                self.log("[queued: press Shift+P to start]")
+                self.log("Paused: press Shift+P to start")
 
     def _start_typing(self):
         self.typing = True
         self.agent.hold("typing")
-        sys.stdout.write("> ")
+        self._echo("> ")
+
+    def _echo(self, text):
+        """Plain text only: the typing box shows what's typed by itself."""
+        if not self.screen.fancy:
+            sys.stdout.write(text)
+            sys.stdout.flush()
 
     def _stop_typing(self):
         self.typing = False
@@ -122,22 +185,23 @@ class Console:
         self._flush_held()
         self.agent.release("typing")
 
-    def choose_model(self):
-        """/model: ask the same questions as `msmd model`, here in this
-        terminal. The bot holds still and its messages wait until it's done."""
-        from .model import CANCELLED, model_command
-
+    def ask_question(self, question):
+        """Run /model or /tier here in this terminal. The bot holds still and
+        its messages wait until it's done."""
         with self.lock:
-            self.typing = True
+            self.asking = True
             self.agent.hold("typing")
+            self.screen.start_questions()
         try:
-            model_command(running=True)
+            question(running=True)
         except SystemExit:   # Ctrl+C at a question: back to MSMD, don't close it
-            print(CANCELLED)
+            print("Nothing changed.")
         except Exception as e:
             print(f"Couldn't change the model: {e}")
         finally:
             with self.lock:
+                self.screen.end_questions()
+                self.asking = False
                 self._stop_typing()
 
     def read_keys(self):
@@ -146,9 +210,10 @@ class Console:
         import msvcrt
 
         while self.running:
-            if self.choosing_model:
-                self.choosing_model = False
-                self.choose_model()
+            if self.question:
+                question, self.question = self.question, None
+                self.ask_question(question)
+            self.refresh()
             if not msvcrt.kbhit():
                 time.sleep(0.02)
                 continue
@@ -167,16 +232,16 @@ class Console:
                 if ch == "\r":
                     if self.typing:
                         line = "".join(self.buffer)
-                        sys.stdout.write("\n")
+                        self._echo("\n")
                         self._stop_typing()
                         then = lambda: self.submit(line)
                 elif ch == "\x08":       # Backspace
                     if self.buffer:
                         self.buffer.pop()
-                        sys.stdout.write("\b \b")
+                        self._echo("\b \b")
                 elif ch == "\x1b":       # Esc
                     if self.typing:
-                        sys.stdout.write("  [cancelled]\n")
+                        self._echo("  [cancelled]\n")
                         self._stop_typing()
                 elif ch == "P" and not self.typing:
                     then = self.toggle_pause
@@ -184,8 +249,7 @@ class Console:
                     if not self.typing:
                         self._start_typing()
                     self.buffer.append(ch)
-                    sys.stdout.write(ch)
-                sys.stdout.flush()
+                    self._echo(ch)
             if then:
                 then()
 
@@ -221,18 +285,22 @@ def make_dictation(console, overlay=None):
     def on_listening():
         state.update(listening=True, heard=False)
         set_voice("listening")
-        console.log("[listening... release Shift to send]")
+        console.voice = "Listening. Release Shift to send"
 
     def on_text(text):
         state["heard"] = True
-        console.log(f"You (voice): {text}")
-        console.submit(text)
+        console.submit(text, voice=True)
+
+    def on_transcribing():
+        set_voice("transcribing")
+        console.voice = "Writing down what you said"
 
     def on_done():
         set_voice("")
+        console.voice = ""
         agent.release("voice")  # after on_text, so the message is already queued
         if state["listening"] and not state["heard"]:
-            console.log("[nothing sent]")
+            console.log("Nothing heard, so nothing was sent")
         state["listening"] = False
 
     try:
@@ -240,7 +308,7 @@ def make_dictation(console, overlay=None):
             on_text=on_text,
             on_press=lambda: agent.hold("voice"),  # hold still while Shift is down
             on_listening=on_listening,
-            on_transcribing=lambda: set_voice("transcribing"),
+            on_transcribing=on_transcribing,
             on_partial=set_voice_text,
             on_error=lambda e: console.log(f"[dictation error] {e}"),
             on_done=on_done,
@@ -270,7 +338,9 @@ def run_command(args):
     if command in ("model", "--model"):
         from .model import model_command
         return model_command()
-    if command in ("--version", "-v", "-V", "version"):
+    # --version isn't shown in the help any more, but `msmd update` in 1.3.1 and
+    # older runs it on the version it just installed.
+    if command in ("version", "--version", "-v"):
         print(f"MSMD {__version__}")
         return 0
     if command in ("--help", "-h", "help", "/?"):
@@ -307,8 +377,8 @@ def main(args=None):
     start_hotkeys(on_pause=console.toggle_pause, dictation=make_dictation(console, overlay),
                   terminal=terminal)
 
-    print(f"Computer-use bot v{VERSION}, using {CHAT_MODEL}. Type an instruction and press Enter.")
-    print("Hold Shift to talk, or type. Shift+P pauses/resumes. /help for more.\n")
+    from .model import tier_name
+    console.screen.header(__version__, CHAT_MODEL, tier_name(CHAT_PROVIDER))
     try:
         console.read_keys()
     except KeyboardInterrupt:
@@ -316,7 +386,9 @@ def main(args=None):
     finally:
         agent.stop()
         agent.release_held("the bot is closing")  # don't leave a key stuck down
-        print("\nBye.")
+        with console.lock:
+            console.screen.hide_box()
+            print("\nBye.")
 
 
 if __name__ == "__main__":
