@@ -25,6 +25,7 @@ Then type what you want it to do and press Enter, for example
 | Type in the terminal | Give the agent a prompt, or steer it while it works |
 | Hold Shift | Dictate your prompt: hold Shift, speak, then let go |
 | Shift+P | Pause or unpause the agent |
+| `/model` | Choose which AI model MSMD uses |
 | `/quit` or Ctrl+C | Close MSMD |
 
 Other commands:
@@ -32,8 +33,8 @@ Other commands:
 | Command | What it does |
 | --- | --- |
 | `msmd key` | Show your API key and change it |
-| `msmd model` | Choose which AI model MSMD uses (any suitable one on OpenRouter) |
-| `msmd update` | Update MSMD to the newest version (keeps your API key and model) |
+| `msmd model` | The same as `/model`, without starting MSMD |
+| `msmd update` | Update MSMD to the newest version |
 | `msmd --help` | List the commands |
 
 MSMD controls your real mouse and keyboard, so press Shift+P if you need it to stop.

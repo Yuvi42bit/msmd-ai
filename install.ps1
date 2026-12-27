@@ -77,11 +77,11 @@ function Install-Msmd {
 
     # 3. MSMD, with the msmd command on PATH
     Say "Installing MSMD from $Source..."
-    & uv tool install --upgrade --force --python ">=$MinPython" $Source
+    & uv tool install --upgrade --force --reinstall --refresh --python ">=$MinPython" $Source
     if ($LASTEXITCODE -ne 0 -and -not $env:MSMD_SOURCE) {
         Say "Couldn't get MSMD from PyPI; installing the newest version from GitHub instead..."
         $Source = $FallbackSource
-        & uv tool install --upgrade --force --python ">=$MinPython" $Source
+        & uv tool install --upgrade --force --reinstall --refresh --python ">=$MinPython" $Source
     }
     if ($LASTEXITCODE -ne 0) { Fail "couldn't install MSMD from $Source." }
 
@@ -101,7 +101,7 @@ function Install-Msmd {
     Write-Host "MSMD is installed. From now on, open any terminal and type:  msmd" -ForegroundColor Green
     Write-Host "  msmd key      show or change your OpenRouter API key"
     Write-Host "  msmd model    choose which AI model MSMD uses"
-    Write-Host "  msmd update   update MSMD (keeps your API key)"
+    Write-Host "  msmd update   update MSMD to the newest version"
     Write-Host ""
 
     # 4. Start it (asks for the API key the first time)

@@ -1,22 +1,18 @@
-"""`msmd model`: choose which AI model MSMD uses.
+"""`msmd model`, or /model while MSMD is running: choose which AI model it uses.
 
 It asks for an OpenRouter model ID and checks it against OpenRouter's list
 (suggesting the closest one if it isn't there), checks the model can do what
-MSMD needs, asks which tier to use, and tries it on a sample screen to see
-whether it clicks in the right places. The choice is saved in model.json,
-next to the API key, so updating MSMD keeps it.
+MSMD needs, and asks which tier to use. The choice is saved in model.json, next
+to the API key, so updating MSMD keeps it.
 """
 
-import base64
 import difflib
-import io
-import os
 import re
 
 import requests
 
-from .config import (CHAT_MODEL, CHAT_PROVIDER, DEFAULT_MODEL, DEFAULT_PROVIDER, OPENROUTER_URL,
-                     save_model_choice)
+from . import config
+from .config import DEFAULT_MODEL, DEFAULT_PROVIDER, OPENROUTER_URL
 
 MODELS_URL = "https://openrouter.ai/models"
 TIMEOUT = 20
@@ -98,70 +94,6 @@ def missing_requirements(model):
     return problems
 
 
-# --- trying the model out ---
-def sample_screen():
-    """A made-up 1920x1080 window, shrunk like a real screenshot. Returns
-    (jpeg, width, height, targets); targets: label -> its box in the image."""
-    from PIL import Image, ImageDraw, ImageFont
-
-    from .screen import JPEG_QUALITY, MAX_WIDTH
-
-    full = Image.new("RGB", (1920, 1080), "#f3f3f3")
-    draw = ImageDraw.Draw(full)
-    font = ImageFont.load_default(20)
-    draw.rectangle((0, 0, 1920, 44), fill="#dddddd")
-    draw.text((20, 10), "Settings", fill="black", font=font)
-    boxes = {}
-    places = {"Network": (60, 120), "Display": (60, 200), "Sound": (60, 280),
-              "Reset": (900, 480), "Export": (1080, 480),
-              "Cancel": (1500, 980), "Apply": (1690, 980)}
-    for label, (x, y) in places.items():
-        box = (x, y, x + 140, y + 44)
-        draw.rounded_rectangle(box, 6, fill="white", outline="#777777", width=2)
-        draw.text((x + 70, y + 22), label, fill="black", font=font, anchor="mm")
-        boxes[label] = box
-    scale = MAX_WIDTH / full.width
-    small = full.resize((MAX_WIDTH, round(full.height * scale)), Image.LANCZOS)
-    buffer = io.BytesIO()
-    small.save(buffer, format="JPEG", quality=JPEG_QUALITY)
-    targets = {label: tuple(v * scale for v in box) for label, box in boxes.items()}
-    return buffer.getvalue(), small.width, small.height, targets
-
-
-CLICK_TEST = ("Display", "Export", "Apply")
-
-
-def click_test(model_id, provider):
-    """Ask the model to click a few buttons on the sample screen, with MSMD's
-    real instructions and actions. Returns how many of CLICK_TEST it hit."""
-    from .agent import call_openrouter, parse_steps
-    from .prompt import SYSTEM_PROMPT
-
-    jpeg, width, height, targets = sample_screen()
-    ask = (f"User: click {', then '.join(CLICK_TEST)}, once each and in that order. Use click "
-           "with x and y for all of them, not click_element.")
-    message = call_openrouter([
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": [
-            {"type": "text", "text": ask},
-            {"type": "text", "text": f"Current screenshot: {width}x{height} pixels. Mouse cursor hidden."},
-            {"type": "image_url", "image_url": {
-                "url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}},
-        ]},
-    ], model=model_id, provider=provider)
-    clicks = []
-    for call in message["tool_calls"]:
-        clicks += [s for s in parse_steps(call["function"]["arguments"])[0]
-                   if isinstance(s, dict) and s.get("tool") == "click"]
-    hits = 0
-    for label, step in zip(CLICK_TEST, clicks):
-        left, top, right, bottom = targets[label]
-        x, y = step.get("x"), step.get("y")
-        if isinstance(x, (int, float)) and isinstance(y, (int, float)):
-            hits += left <= x + 0.5 <= right and top <= y + 0.5 <= bottom
-    return hits
-
-
 # --- the questions ---
 def _yes(answer, default):
     answer = answer.strip().lower()
@@ -222,7 +154,7 @@ def _ask_tier(model, ask):
         return {}
     options = [("Default", model["pricing"], "OpenRouter picks the provider")]
     options += [(name, pricing, TIERS[name.split("/")[-1]]) for name, pricing in tiers]
-    now = tier_name(CHAT_PROVIDER) if model["id"] == CHAT_MODEL else None
+    now = tier_name(config.CHAT_PROVIDER) if model["id"] == config.CHAT_MODEL else None
     width = max(len(name) for name, _, _ in options)
     print("\nTiers (price per million tokens, in / out):")
     for i, (name, pricing, note) in enumerate(options, 1):
@@ -236,34 +168,12 @@ def _ask_tier(model, ask):
         print(f"Type a number from 1 to {len(options)}.")
 
 
-def _passes_test(model_id, provider, ask):
-    """Try the model out. True if it did well or the user wants it anyway."""
-    from .apikey import OpenRouterError, read_saved_key
-
-    key = read_saved_key() or os.environ.get("OPENROUTER_API_KEY", "").strip()
-    if not key:
-        print("\nSkipping the click test: there's no API key yet (MSMD asks for one when it starts).")
-        return True
-    os.environ["OPENROUTER_API_KEY"] = key
-    print("\nTesting it on a sample screen...")
-    try:
-        hits = click_test(model_id, provider)
-    except (OpenRouterError, requests.RequestException, RuntimeError, ValueError) as e:
-        print(f"The test failed: {e}")
-        return _yes(ask("Use this model anyway? [y/N]: ", CANCELLED), False)
-    print(f"It hit {hits} of {len(CLICK_TEST)} buttons.")
-    if hits == len(CLICK_TEST):
-        return True
-    print("It may often click in the wrong place.")
-    return _yes(ask("Use this model anyway? [y/N]: ", CANCELLED), False)
-
-
-def model_command():
-    """`msmd model`. Returns the exit code."""
+def model_command(running=False):
+    """`msmd model`, or /model in a running MSMD. Returns the exit code."""
     from .apikey import _ask as ask
 
-    print(f"Current model: {CHAT_MODEL}, tier: {tier_name(CHAT_PROVIDER)}")
-    if (CHAT_MODEL, CHAT_PROVIDER) != (DEFAULT_MODEL, DEFAULT_PROVIDER):
+    print(f"Current model: {config.CHAT_MODEL}, tier: {tier_name(config.CHAT_PROVIDER)}")
+    if (config.CHAT_MODEL, config.CHAT_PROVIDER) != (DEFAULT_MODEL, DEFAULT_PROVIDER):
         print(f"(Type  default  to go back to {DEFAULT_MODEL}.)")
     try:
         models = fetch_models()
@@ -280,16 +190,15 @@ def model_command():
             print(f"{model_id} isn't on OpenRouter any more. Choose another one.")
             continue
         provider = _ask_tier(models[model_id], ask)
-        if _passes_test(model_id, provider, ask):
-            break
-        print("Choose another one.")
+        break
 
     try:
-        path = save_model_choice(model_id, provider)
+        path = config.save_model_choice(model_id, provider)
     except OSError as e:
         print(f"Couldn't save your choice: {e}")
         return 1
     print(f"\nMSMD now uses {model_id}, tier: {tier_name(provider)}")
     print(f"Saved in {path}")
-    print("If MSMD is running, restart it to switch.")
+    if not running:
+        print("If MSMD is already running, restart it to switch (or type /model there instead).")
     return 0

@@ -6,6 +6,7 @@ typing to steer it at any time.
   Hold Shift   talk to the bot: hold Shift on its own, speak, release
   Shift+P      pause / resume (anywhere; in this terminal, on an empty line)
   Esc          throw away the line you're typing
+  /model       choose which AI model to use
   /clear       forget the conversation and start fresh
   /quit        exit (or Ctrl+C)
 
@@ -29,7 +30,7 @@ USAGE = f"""MSMD {__version__} - Monkey See Monkey Do, an AI that uses your Wind
   msmd            start MSMD
   msmd key        show your OpenRouter API key, and change it
   msmd model      choose which AI model MSMD uses
-  msmd update     update MSMD to the newest version (keeps your API key and model)
+  msmd update     update MSMD to the newest version
   msmd --version  show the version
   msmd --help     show this help"""
 
@@ -42,6 +43,7 @@ class Console:
         self.held_logs = []       # bot output that arrived while the user was typing
         self.typing = False       # a line is open (set on the first key, cleared by Enter/Esc)
         self.running = True
+        self.choosing_model = False   # /model was typed: read_keys asks the questions
         self.last_state = "idle"
         agent.add_listener(self.on_event)
 
@@ -100,6 +102,8 @@ class Console:
         elif command == "/clear":
             self.agent.clear()
             self.log("[conversation cleared]")
+        elif command == "/model":
+            self.choosing_model = True
         elif command in ("/help", "/?"):
             self.log(HELP)
         else:
@@ -118,12 +122,33 @@ class Console:
         self._flush_held()
         self.agent.release("typing")
 
+    def choose_model(self):
+        """/model: ask the same questions as `msmd model`, here in this
+        terminal. The bot holds still and its messages wait until it's done."""
+        from .model import CANCELLED, model_command
+
+        with self.lock:
+            self.typing = True
+            self.agent.hold("typing")
+        try:
+            model_command(running=True)
+        except SystemExit:   # Ctrl+C at a question: back to MSMD, don't close it
+            print(CANCELLED)
+        except Exception as e:
+            print(f"Couldn't change the model: {e}")
+        finally:
+            with self.lock:
+                self._stop_typing()
+
     def read_keys(self):
         """Read keys one at a time so Shift+P on an empty line can toggle the
         pause, and so we know when the user starts typing."""
         import msvcrt
 
         while self.running:
+            if self.choosing_model:
+                self.choosing_model = False
+                self.choose_model()
             if not msvcrt.kbhit():
                 time.sleep(0.02)
                 continue
