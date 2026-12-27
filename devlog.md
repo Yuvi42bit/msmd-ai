@@ -67,3 +67,11 @@ Choose your own model, faster turns, and it runs where Windows blocks unsigned p
 - **Launcher (1.1.2):** `msmd` starts through Python, because Smart App Control can block the
   unsigned `msmd.exe` that uv makes.
 - **Cost (1.1.1):** terra runs on the flex tier, a quarter of the fast tier's price.
+
+---
+
+## v1.3.0
+
+- **`/model`:** choose the model from inside a running MSMD. The bot holds still while you
+  choose, then switches without a restart and keeps the conversation.
+- **Removed the click test** from `msmd model`: it added a step and was too easy to prove much.

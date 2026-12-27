@@ -40,10 +40,13 @@ def model_file():
 
 
 def save_model_choice(model, provider):
+    """Save the choice and use it from the next request on. Returns the path."""
+    global CHAT_MODEL, CHAT_PROVIDER
     path = model_file()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         json.dump({"model": model, "provider": provider}, f, indent=2)
+    CHAT_MODEL, CHAT_PROVIDER = model, provider
     return path
 
 
