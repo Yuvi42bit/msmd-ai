@@ -8,8 +8,9 @@ Your API key is kept: it lives in API-key.txt in your settings folder
   a git copy of the source code                ->  git pull
   installed with pip                           ->  pip install --upgrade msmd-ai
 
-On Windows a running msmd.exe can't be replaced, so the update runs in a new
-window that waits for this one to close.
+On Windows a running MSMD can't be replaced, so the update runs in a new
+window that waits for this one to close. With uv it then sets up the msmd
+command again (see launcher.py), because uv may bring back msmd.exe.
 """
 
 import base64
@@ -67,22 +68,24 @@ def _ps_quote(text):
     return "'" + text.replace("'", "''") + "'"
 
 
-def _run_in_new_window(command):
+def _run_in_new_window(command, kind):
     """Windows: open a PowerShell window that waits for this MSMD to exit
-    (and the msmd.exe launcher that started it), runs the update, shows the
-    new version and waits for Enter."""
+    (and the launcher that started it), runs the update, shows the new
+    version and waits for Enter."""
+    python = "& " + _ps_quote(sys.executable) + " -m msmd "
     waits = f"Wait-Process -Id {os.getpid()} -Timeout 60 -ErrorAction SilentlyContinue\n"
     waits += (f"$p = Get-Process -Id {os.getppid()} -ErrorAction SilentlyContinue\n"
-              "if ($p -and $p.ProcessName -eq 'msmd') { Wait-Process -InputObject $p "
+              "if ($p -and @('msmd', 'python') -contains $p.ProcessName) { Wait-Process -InputObject $p "
               "-Timeout 60 -ErrorAction SilentlyContinue }\n")
     script = (
         "$Host.UI.RawUI.WindowTitle = 'Updating MSMD'\n"
         "Write-Host 'Updating MSMD...'\n"
         + waits
         + "& " + " ".join(_ps_quote(part) for part in command) + "\n"
+        + (f"if ($LASTEXITCODE -eq 0) {{ {python}install-launcher }}\n" if kind == "uv" else "") +
         "if ($LASTEXITCODE -eq 0) { Write-Host ''; Write-Host 'MSMD is up to date. "
         "Your API key was kept.' -ForegroundColor Green; "
-        "if (Get-Command msmd -ErrorAction SilentlyContinue) { msmd --version } }\n"
+        + python + "--version }\n"
         "else { Write-Host ''; Write-Host 'The update failed (see above).' -ForegroundColor Red }\n"
         "Read-Host 'Press Enter to close'\n"
     )
@@ -107,7 +110,7 @@ def update():
 
     # A git copy runs from .py files, which can be replaced while running.
     if sys.platform == "win32" and kind != "git":
-        _run_in_new_window(command)
+        _run_in_new_window(command, kind)
         print("The update is running in a new window. Start MSMD again when it's done.")
         return 0
 

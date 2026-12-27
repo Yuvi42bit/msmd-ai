@@ -7,7 +7,8 @@
 #      if it isn't there yet.
 #   2. Uses your Python if it's 3.10 or newer; otherwise uv downloads a private copy
 #      of Python 3.12 just for MSMD (your system and any other Python are untouched).
-#   3. Installs MSMD and puts the `msmd` command on your PATH.
+#   3. Installs MSMD and puts the `msmd` command on your PATH. The command starts MSMD
+#      through Python, because Windows can block the unsigned msmd.exe that uv makes.
 #   4. Starts MSMD, which asks for your OpenRouter API key the first time.
 # Run it again any time to update MSMD.
 #
@@ -84,6 +85,11 @@ function Install-Msmd {
     }
     if ($LASTEXITCODE -ne 0) { Fail "couldn't install MSMD from $Source." }
 
+    # Start msmd through Python instead of msmd.exe (see msmd/launcher.py).
+    $msmdPython = Join-Path ((& uv tool dir) | Out-String).Trim() "msmd-ai\Scripts\python.exe"
+    & $msmdPython -m msmd install-launcher
+    if ($LASTEXITCODE -ne 0) { Fail "couldn't set up the msmd command (see above)." }
+
     & uv tool update-shell 2>$null | Out-Null   # adds uv's command folder to your PATH for new windows
     Add-ToSessionPath ((& uv tool dir --bin) | Out-String).Trim()   # ...and for this one
 
@@ -100,7 +106,7 @@ function Install-Msmd {
     # 4. Start it (asks for the API key the first time)
     if ($env:MSMD_NO_START -ne "1") {
         Say "Starting MSMD..."
-        & msmd
+        & $msmdPython -m msmd
     }
 }
 
