@@ -22,6 +22,6 @@ jobs:
           Get-Content "$env:APPDATA\MSMD\model.json"
           & $py -c "from msmd.config import *; assert (CHAT_MODEL, CHAT_PROVIDER) == ('openai/gpt-6-luna', {'order': ['openai/flex']}); from msmd.model import sample_screen; print(len(sample_screen()[0]), 'byte sample ok')"
           if ($LASTEXITCODE -ne 0) { throw "saved choice" }
-          uv tool upgrade msmd-ai --reinstall 2>&1 | Select-Object -Last 1
+          cmd /c "uv tool upgrade msmd-ai --reinstall >nul 2>&1"; if ($LASTEXITCODE -ne 0) { throw "upgrade" }
           & $py -c "from msmd.config import *; assert CHAT_MODEL == 'openai/gpt-6-luna'; print('kept after update')"
           if ($LASTEXITCODE -ne 0) { throw "not kept" }
