@@ -7,7 +7,7 @@ removes msmd.exe, which would otherwise be picked first.
 
 The installer and `msmd update` run it, always with Python itself:
 
-    python -m msmd install-launcher
+    python -I -m msmd install-launcher
 """
 
 import os
@@ -24,8 +24,9 @@ def launcher_text(python, appdata=None):
         python = python.replace("%", "%%")
     # The failing goto ends the batch file before Python starts (npm's
     # launchers do the same). Without it, Ctrl+C asks "Terminate batch job?".
+    # -I: always run the installed MSMD, even in a folder with a copy of its source.
     return ("@echo off\r\n"
-            f'goto #_undefined_# 2>NUL || title MSMD & "{python}" -m msmd %*\r\n')
+            f'goto #_undefined_# 2>NUL || title MSMD & "{python}" -I -m msmd %*\r\n')
 
 
 def install_launcher(bin_dir, python=None):
