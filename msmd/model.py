@@ -4,6 +4,9 @@ It asks for an OpenRouter model ID and checks it against OpenRouter's list
 (suggesting the closest one if it isn't there), checks the model can do what
 MSMD needs, and asks which tier to use. The choice is saved in model.json, next
 to the API key, so updating MSMD keeps it.
+
+/model default goes back to the standard model and tier, and /tier changes only
+the tier.
 """
 
 import difflib
@@ -12,6 +15,7 @@ import re
 import requests
 
 from . import config
+from .apikey import _ask as ask_user
 from .config import DEFAULT_MODEL, DEFAULT_PROVIDER, OPENROUTER_URL
 
 MODELS_URL = "https://openrouter.ai/models"
@@ -114,15 +118,15 @@ def tier_name(provider):
 
 
 def _ask_model(models, ask):
-    """Ask until there's a model MSMD can use. Returns its ID, or None to
-    keep the current one."""
+    """Ask until there's a model MSMD can use. Returns its ID, "default" to go
+    back to the standard one, or None to keep the current one."""
     by_lowercase = {model_id.lower(): model_id for model_id in models}
     while True:
         typed = tidy_id(ask("\nOpenRouter model ID (Enter to keep the current one): ", CANCELLED))
         if not typed:
             return None
         if typed.lower() == "default":
-            return DEFAULT_MODEL
+            return "default"
         model_id = by_lowercase.get(typed.lower())
         if model_id is None:
             model_id = closest(typed, models)
@@ -142,16 +146,9 @@ def _ask_model(models, ask):
         return model_id
 
 
-def _ask_tier(model, ask):
-    """Ask which tier to use. Returns the provider setting ({}: Default)."""
-    try:
-        tiers = fetch_tiers(model["id"])
-    except (requests.RequestException, KeyError, TypeError, ValueError):
-        print("Couldn't look up its tiers, so MSMD will use the default one.")
-        return {}
-    if not tiers:
-        print("It has no other tiers, so MSMD will use the default one.")
-        return {}
+def _ask_tier(model, tiers, ask, can_keep=False):
+    """Ask which of `tiers` to use. Returns the provider setting ({}: Default),
+    or None to keep the current one (Enter, if can_keep)."""
     options = [("Default", model["pricing"], "OpenRouter picks the provider")]
     options += [(name, pricing, TIERS[name.split("/")[-1]]) for name, pricing in tiers]
     now = tier_name(config.CHAT_PROVIDER) if model["id"] == config.CHAT_MODEL else None
@@ -161,37 +158,20 @@ def _ask_tier(model, ask):
         print(f"  {i}. {name:<{width}}  {_price(pricing):<18} {note}"
               + ("  <- you use this now" if name == now else ""))
     while True:
-        answer = ask("Choose a tier [1]: ", CANCELLED).strip() or "1"
+        answer = ask("Choose a tier (Enter to keep the current one): " if can_keep
+                     else "Choose a tier [1]: ", CANCELLED).strip()
+        if not answer:
+            if can_keep:
+                return None
+            answer = "1"
         if answer.isdigit() and 1 <= int(answer) <= len(options):
             name = options[int(answer) - 1][0]
             return {} if name == "Default" else {"order": [name]}
         print(f"Type a number from 1 to {len(options)}.")
 
 
-def model_command(running=False):
-    """`msmd model`, or /model in a running MSMD. Returns the exit code."""
-    from .apikey import _ask as ask
-
-    print(f"Current model: {config.CHAT_MODEL}, tier: {tier_name(config.CHAT_PROVIDER)}")
-    if (config.CHAT_MODEL, config.CHAT_PROVIDER) != (DEFAULT_MODEL, DEFAULT_PROVIDER):
-        print(f"(Type  default  to go back to {DEFAULT_MODEL}.)")
-    try:
-        models = fetch_models()
-    except (requests.RequestException, KeyError, TypeError, ValueError):
-        print("Couldn't get the list of models from OpenRouter. Check your internet connection.")
-        return 1
-
-    while True:
-        model_id = _ask_model(models, ask)
-        if model_id is None:
-            print(CANCELLED)
-            return 0
-        if model_id not in models:   # only the default can be missing from the list
-            print(f"{model_id} isn't on OpenRouter any more. Choose another one.")
-            continue
-        provider = _ask_tier(models[model_id], ask)
-        break
-
+def _use(model_id, provider, running):
+    """Save the choice and say so. Returns the exit code."""
     try:
         path = config.save_model_choice(model_id, provider)
     except OSError as e:
@@ -202,3 +182,60 @@ def model_command(running=False):
     if not running:
         print("If MSMD is already running, restart it to switch (or type /model there instead).")
     return 0
+
+
+def use_default(running=False):
+    """/model default: back to the standard model and tier, no questions."""
+    return _use(DEFAULT_MODEL, DEFAULT_PROVIDER, running)
+
+
+def tier_command(running=False):
+    """/tier: keep the model, choose its tier. Returns the exit code."""
+    model_id = config.CHAT_MODEL
+    print(f"Current model: {model_id}, tier: {tier_name(config.CHAT_PROVIDER)}")
+    try:
+        model, tiers = fetch_models().get(model_id), fetch_tiers(model_id)
+    except (requests.RequestException, KeyError, TypeError, ValueError):
+        print("Couldn't look up its tiers on OpenRouter. Tier not changed.")
+        return 1
+    if model is None:
+        print(f"{model_id} isn't on OpenRouter any more. Choose another one with /model.")
+        return 1
+    if not tiers and not config.CHAT_PROVIDER:
+        print("It has no other tiers.")
+        return 0
+    provider = _ask_tier(model, tiers, ask_user, can_keep=True)
+    if provider is None:
+        print("Tier not changed.")
+        return 0
+    return _use(model_id, provider, running)
+
+
+def model_command(running=False):
+    """`msmd model`, or /model in a running MSMD. Returns the exit code."""
+    print(f"Current model: {config.CHAT_MODEL}, tier: {tier_name(config.CHAT_PROVIDER)}")
+    if (config.CHAT_MODEL, config.CHAT_PROVIDER) != (DEFAULT_MODEL, DEFAULT_PROVIDER):
+        print(f"(Type  default  to go back to {DEFAULT_MODEL}, tier: {tier_name(DEFAULT_PROVIDER)}.)")
+    try:
+        models = fetch_models()
+    except (requests.RequestException, KeyError, TypeError, ValueError):
+        print("Couldn't get the list of models from OpenRouter. Check your internet connection.")
+        return 1
+
+    model_id = _ask_model(models, ask_user)
+    if model_id is None:
+        print(CANCELLED)
+        return 0
+    if model_id == "default":
+        return use_default(running)
+
+    provider = {}
+    try:
+        tiers = fetch_tiers(model_id)
+        if tiers:
+            provider = _ask_tier(models[model_id], tiers, ask_user)
+        else:
+            print("It has no other tiers, so MSMD will use the default one.")
+    except (requests.RequestException, KeyError, TypeError, ValueError):
+        print("Couldn't look up its tiers, so MSMD will use the default one.")
+    return _use(model_id, provider, running)
