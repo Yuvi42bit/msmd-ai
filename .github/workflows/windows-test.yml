@@ -1,0 +1,56 @@
+name: Windows launcher test
+on:
+  push:
+    branches: [claude/gracious-bohr-d0zusw]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      MSMD_NO_START: "1"
+    steps:
+      - uses: actions/checkout@v5
+      - name: Old install, then run the installer over it
+        shell: powershell
+        run: |
+          $env:MSMD_SOURCE = "$PWD"
+          powershell -ExecutionPolicy Bypass -c "Get-Content -Raw install.ps1 | iex"
+          $bin = "$env:USERPROFILE\.local\bin"
+          "$bin" | Out-File -Append -Encoding ascii $env:GITHUB_PATH
+          dir $bin; Get-Content "$bin\msmd.cmd"
+          if (Test-Path "$bin\msmd.exe") { throw "msmd.exe is still there" }
+      - name: Windows PowerShell
+        shell: powershell
+        run: |
+          Get-Command msmd -All | Format-List Source
+          $v = msmd --version; "[$v]"; if ($v -ne "MSMD 1.1.2") { throw "version" }
+          msmd nope "two words"; "exit $LASTEXITCODE"; if ($LASTEXITCODE -ne 2) { throw "exit code" }
+          "" | msmd key; "key exit $LASTEXITCODE"
+          exit 0
+      - name: Command Prompt
+        shell: cmd
+        run: |
+          cmd /c "msmd --version & echo still running"
+          msmd --help
+      - name: Update script, with msmd.exe brought back first
+        shell: powershell
+        run: |
+          $bin = "$env:USERPROFILE\.local\bin"; $py = "$env:APPDATA\uv\tools\msmd-ai\Scripts\python.exe"
+          @'
+          import base64
+          from msmd import updater as u
+          def P(a, **k): open("upd.ps1", "wb").write(base64.b64decode(a[-1]).decode("utf-16-le").encode("utf-8-sig"))
+          print("kind", u.install_kind())
+          u.subprocess.Popen = P
+          u._run_in_new_window(u.update_command("uv"), "uv")
+          '@ | Set-Content -Encoding ascii gen.py
+          & $py gen.py
+          copy C:\Windows\System32\whoami.exe "$bin\msmd.exe"
+          Get-Content upd.ps1
+          "" | powershell -NoProfile -ExecutionPolicy Bypass -File upd.ps1
+          dir $bin
+          if (Test-Path "$bin\msmd.exe") { throw "msmd.exe came back" }
+          $v = msmd --version; "[$v]"; if ($v -ne "MSMD 1.1.2") { throw "version" }
+          exit 0
