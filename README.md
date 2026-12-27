@@ -34,7 +34,7 @@ Other commands:
 | --- | --- |
 | `msmd key` | Show your API key and change it |
 | `msmd model` | The same as `/model`, without starting MSMD |
-| `msmd update` | Update MSMD to the newest version (keeps your API key and model) |
+| `msmd update` | Update MSMD to the newest version |
 | `msmd --help` | List the commands |
 
 MSMD controls your real mouse and keyboard, so press Shift+P if you need it to stop.

@@ -75,3 +75,5 @@ Choose your own model, faster turns, and it runs where Windows blocks unsigned p
 - **`/model`:** choose the model from inside a running MSMD. The bot holds still while you
   choose, then switches without a restart and keeps the conversation.
 - **Removed the click test** from `msmd model`: it added a step and was too easy to prove much.
+- **`msmd update` (1.3.1):** runs in the same terminal instead of a new window, and just says
+  which version it updated to.

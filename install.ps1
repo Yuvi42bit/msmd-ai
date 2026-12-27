@@ -101,7 +101,7 @@ function Install-Msmd {
     Write-Host "MSMD is installed. From now on, open any terminal and type:  msmd" -ForegroundColor Green
     Write-Host "  msmd key      show or change your OpenRouter API key"
     Write-Host "  msmd model    choose which AI model MSMD uses"
-    Write-Host "  msmd update   update MSMD (keeps your API key)"
+    Write-Host "  msmd update   update MSMD to the newest version"
     Write-Host ""
 
     # 4. Start it (asks for the API key the first time)
