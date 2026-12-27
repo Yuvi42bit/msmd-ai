@@ -30,7 +30,7 @@ USAGE = f"""MSMD {__version__} - Monkey See Monkey Do, an AI that uses your Wind
   msmd            start MSMD
   msmd key        show your OpenRouter API key, and change it
   msmd model      choose which AI model MSMD uses
-  msmd update     update MSMD to the newest version (keeps your API key and model)
+  msmd update     update MSMD to the newest version
   msmd --version  show the version
   msmd --help     show this help"""
 
