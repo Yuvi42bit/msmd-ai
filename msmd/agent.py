@@ -24,7 +24,8 @@ import time
 import requests
 
 from .apikey import OpenRouterError
-from .config import CHAT_MODEL, CHAT_PROVIDER, OPENROUTER_URL, SUMMARY_MODEL, auth_headers
+from . import config   # its CHAT_MODEL and CHAT_PROVIDER can change while running (/model)
+from .config import OPENROUTER_URL, SUMMARY_MODEL, auth_headers
 from .prompt import SYSTEM_PROMPT
 from .tools import ACTIONS_TOOL, MAX_WAIT_MS, TOOLS
 
@@ -100,8 +101,7 @@ def parse_steps(arguments, pos=None):
         pos = end
 
 
-def call_openrouter(messages, on_delta=None, cancel=None, on_tool_update=None,
-                    model=CHAT_MODEL, provider=CHAT_PROVIDER):
+def call_openrouter(messages, on_delta=None, cancel=None, on_tool_update=None):
     """Stream one answer from the model. on_delta(kind, text) gets each piece
     of thinking ("reasoning") and reply ("text") as it arrives.
     on_tool_update(calls, finished) is called whenever a tool call grows
@@ -113,14 +113,14 @@ def call_openrouter(messages, on_delta=None, cancel=None, on_tool_update=None,
         OPENROUTER_URL + "/chat/completions",
         headers=auth_headers(),
         json={
-            "model": model,
+            "model": config.CHAT_MODEL,
             "messages": messages,
             "tools": TOOLS,
             "tool_choice": "auto",
             "max_tokens": MAX_OUTPUT_TOKENS,
             "reasoning": ({"effort": "none"} if REASONING_EFFORT == "none"
                           else {"effort": REASONING_EFFORT, "summary": REASONING_SUMMARY}),
-            "provider": provider,
+            "provider": config.CHAT_PROVIDER,
             "stream": True,
         },
         timeout=REQUEST_TIMEOUT,
