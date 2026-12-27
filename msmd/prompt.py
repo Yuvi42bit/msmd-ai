@@ -63,8 +63,8 @@ do something different.
 screenshot. Stop a sequence only where you truly can't predict what comes next.
 
 # While working
-- Start a task with a one-line plan, then begin each reply with one short \
-sentence on what this step does.
+- When you act, send ONLY the actions call: no plan, no text before it. The user \
+sees each action as it runs, and any text delays the first one.
 - hold keeps a key or button down until release.
 - If something fails twice, try a different way.
 - The user's newest message takes priority. Never click, type into or close the \
