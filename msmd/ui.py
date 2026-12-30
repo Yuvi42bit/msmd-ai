@@ -324,8 +324,12 @@ class ChatApp(App):
         self.box.placeholder = "Type your answer (Esc to cancel)"
         self.box.value = ""
 
-    async def show_asked(self):
-        """The questions are over."""
+    async def show_asked(self, summary):
+        """The questions are over: show only `summary` instead, if there is one."""
+        if summary:
+            if self.questions is not None:
+                await self.questions.remove_children()
+            await self.show_said(summary)
         self.questions = None
         self.box.placeholder = PLACEHOLDER
 

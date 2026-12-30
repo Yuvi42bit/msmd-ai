@@ -1,10 +1,9 @@
 """Tool schemas the model sees, and the code that carries them out on Windows.
 
-The schemas use OpenAI-style function calling with "strict": true, so the
-model's arguments always match the schema exactly (every property is listed in
-"required"; optional ones are nullable). So that it doesn't have to write out
-unused options as null on every step, common steps also come in short forms
-(SHORT_FORMS).
+The schemas use OpenAI-style function calling. They aren't "strict": strict
+mode makes the model write out every optional field as null, and it can't start
+the next step until it has. Leaving those fields out makes an answer about a
+fifth shorter, so its steps start sooner. Computer.run() checks the arguments.
 
 All coordinates the model uses are pixels in the (shrunken) screenshot it was
 shown. Computer.run() converts them to real screen pixels.
@@ -17,18 +16,20 @@ from . import clipboard
 
 
 def tool(name, description, /, **params):
-    """A strict-mode function schema. A parameter is a JSON-schema dict; every
-    parameter is required, so optional ones are nullable ("type": [..., "null"])."""
+    """A function schema. A parameter is a JSON-schema dict; it's required
+    unless the dict has "optional": True."""
+    required = [p for p, schema in params.items() if not schema.get("optional")]
+    params = {p: {k: v for k, v in schema.items() if k != "optional"}
+              for p, schema in params.items()}
     return {
         "type": "function",
         "function": {
             "name": name,
             "description": description,
-            "strict": True,
             "parameters": {
                 "type": "object",
                 "properties": params,
-                "required": list(params),
+                "required": required,
                 "additionalProperties": False,
             },
         },
@@ -43,34 +44,34 @@ STEP_TOOLS = [
     tool(
         "click",
         "Move the mouse to (x, y) and click. Coordinates are pixels in the latest "
-        "screenshot, origin at the top-left. Aim for the center of the target. "
-        "action='click' for a normal click, 'double_click' to open files/icons or select "
+        "screenshot, origin at the top-left. Aim for the center of the target. Leave out "
+        "button and action for a normal left click. action='double_click' to open files/icons or select "
         "a word, 'drag' to press at (x, y), move to (end_x, end_y) and release (sliders, "
         "moving windows, selecting text).",
         x={"type": "integer", "description": "X in screenshot pixels."},
         y={"type": "integer", "description": "Y in screenshot pixels."},
-        button={"type": "string", "enum": ["left", "right", "middle"]},
-        action={"type": "string", "enum": ["click", "double_click", "drag"]},
-        end_x={"type": ["integer", "null"],
-               "description": "Where a drag ends (x). null unless action is 'drag'."},
-        end_y={"type": ["integer", "null"],
-               "description": "Where a drag ends (y). null unless action is 'drag'."},
+        button={"type": "string", "enum": ["left", "right", "middle"], "optional": True,
+                "description": "Default left."},
+        action={"type": "string", "enum": ["click", "double_click", "drag"], "optional": True,
+                "description": "Default click."},
+        end_x={"type": "integer", "optional": True, "description": "Where a drag ends (x)."},
+        end_y={"type": "integer", "optional": True, "description": "Where a drag ends (y)."},
     ),
     tool(
         "type",
         "Click a text field, type a whole string into it and optionally press Enter, "
         "all in this one step. For any text field (search box, address bar, form "
         "field), give its x and y: the call clicks there, types, and presses Enter if "
-        "submit is true. Never click the field in a separate step first. Use x=null, "
-        "y=null only when the right field already has focus (e.g. right after opening "
+        "submit is true. Never click the field in a separate step first. Leave out x "
+        "and y only when the right field already has focus (e.g. right after opening "
         "a program). Use keypress for shortcuts, not this.",
+        x={"type": "integer", "optional": True,
+           "description": "X of the text field to click first, in screenshot pixels."},
+        y={"type": "integer", "optional": True,
+           "description": "Y of the text field to click first, in screenshot pixels."},
         text={"type": "string", "description": "The text to type."},
-        x={"type": ["integer", "null"],
-           "description": "X of the text field to click first, in screenshot pixels, or null."},
-        y={"type": ["integer", "null"],
-           "description": "Y of the text field to click first, in screenshot pixels, or null."},
-        submit={"type": ["boolean", "null"],
-                "description": "true presses Enter after typing; false or null doesn't."},
+        submit={"type": "boolean", "optional": True,
+                "description": "true presses Enter after typing. Default false."},
     ),
     tool(
         "keypress",
@@ -89,27 +90,27 @@ STEP_TOOLS = [
         "release. For things that need a key held over time, e.g. holding 'w' to walk "
         "forward in a game, or Shift while clicking several items. Give key or button, "
         "not both. For a mouse button, x and y (screenshot pixels) move the mouse there "
-        "first; null leaves it where it is. Everything still held is released "
+        "first; without them it stays where it is. Everything still held is released "
         "automatically when you finish the task or the user pauses, types or talks. "
         "Use keypress for ordinary shortcuts and click with action='drag' for simple drags.",
-        key={"type": ["string", "null"],
-             "description": "Key to hold (same names as keypress), or null."},
-        button={"type": ["string", "null"], "enum": ["left", "right", "middle", None],
-                "description": "Mouse button to hold, or null."},
-        x={"type": ["integer", "null"], "description": "Move the mouse here first (x), or null."},
-        y={"type": ["integer", "null"], "description": "Move the mouse here first (y), or null."},
+        key={"type": "string", "optional": True,
+             "description": "Key to hold (same names as keypress)."},
+        button={"type": "string", "enum": ["left", "right", "middle"], "optional": True,
+                "description": "Mouse button to hold."},
+        x={"type": "integer", "optional": True, "description": "Move the mouse here first (x)."},
+        y={"type": "integer", "optional": True, "description": "Move the mouse here first (y)."},
     ),
     tool(
         "release",
-        "Let go of a key or mouse button held with hold. key and button both null "
+        "Let go of a key or mouse button held with hold. With neither key nor button it "
         "releases everything held. For a mouse button, x and y move the mouse there "
-        "before releasing (so hold + release at another point drags); null leaves it "
-        "where it is.",
-        key={"type": ["string", "null"], "description": "Key to release, or null."},
-        button={"type": ["string", "null"], "enum": ["left", "right", "middle", None],
-                "description": "Mouse button to release, or null."},
-        x={"type": ["integer", "null"]},
-        y={"type": ["integer", "null"]},
+        "before releasing (so hold + release at another point drags); without them it "
+        "stays where it is.",
+        key={"type": "string", "optional": True, "description": "Key to release."},
+        button={"type": "string", "enum": ["left", "right", "middle"], "optional": True,
+                "description": "Mouse button to release."},
+        x={"type": "integer", "optional": True},
+        y={"type": "integer", "optional": True},
     ),
     tool(
         "scroll",
@@ -117,7 +118,7 @@ STEP_TOOLS = [
         "Deltas are wheel notches: positive delta_y scrolls down, negative scrolls up; "
         "positive delta_x scrolls right, negative left. About 5 notches moves a page a "
         "good part of a screen.",
-        x=INT, y=INT, delta_x=INT, delta_y=INT,
+        x=INT, y=INT, delta_y=INT, delta_x={"type": "integer", "optional": True},
     ),
     tool(
         "click_element",
@@ -130,14 +131,16 @@ STEP_TOOLS = [
         "get a fresh screenshot. Doesn't see inside games or some custom-drawn apps: "
         "use click there.",
         name={"type": "string", "description": "The control's label, as shown on screen."},
-        control_type={"type": ["string", "null"],
+        control_type={"type": "string", "optional": True,
                       "enum": ["button", "menuitem", "edit", "listitem", "tabitem",
                                "treeitem", "checkbox", "radiobutton", "combobox",
-                               "hyperlink", "text", None],
-                      "description": "Only match this kind of control, or null for any."},
-        button={"type": "string", "enum": ["left", "right", "middle"]},
-        action={"type": "string", "enum": ["click", "double_click"]},
-        timeout_ms={"type": ["integer", "null"],
+                               "hyperlink", "text"],
+                      "description": "Only match this kind of control. Default any."},
+        button={"type": "string", "enum": ["left", "right", "middle"], "optional": True,
+                "description": "Default left."},
+        action={"type": "string", "enum": ["click", "double_click"], "optional": True,
+                "description": "Default click."},
+        timeout_ms={"type": "integer", "optional": True,
                     "description": "How long to wait for it to appear (default 2000, max 10000)."},
     ),
     tool(
@@ -148,12 +151,12 @@ STEP_TOOLS = [
         "type('notes.txt\\n'). If it doesn't appear within timeout_ms, the rest of "
         "your steps this turn are skipped and you get a fresh screenshot.",
         name={"type": "string", "description": "The label or window title to wait for."},
-        control_type={"type": ["string", "null"],
+        control_type={"type": "string", "optional": True,
                       "enum": ["button", "menuitem", "edit", "listitem", "tabitem",
                                "treeitem", "checkbox", "radiobutton", "combobox",
-                               "hyperlink", "text", "window", None],
-                      "description": "Only match this kind of control, or null for any."},
-        timeout_ms={"type": ["integer", "null"],
+                               "hyperlink", "text", "window"],
+                      "description": "Only match this kind of control. Default any."},
+        timeout_ms={"type": "integer", "optional": True,
                     "description": "How long to wait (default 2000, max 10000)."},
     ),
     tool(
@@ -166,51 +169,14 @@ STEP_TOOLS = [
 
 ACTIONS_TOOL = "actions"
 
-# Shorter ways to write a step: the options it keeps. Those left out get the
-# defaults of the Computer method that runs it. Less to write is faster and
-# cheaper, as output is the slowest and most expensive part of a turn.
-SHORT_FORMS = {
-    "click": [("x", "y"), ("x", "y", "button", "action")],
-    "type": [("text", "x", "y", "submit"), ("text", "submit")],
-    "click_element": [("name",)],
-    "wait_for": [("name",)],
-    "hold": [("key",)],
-    "release": [("key",)],
-}
-SHORT_FORM_HELP = {
-    ("click", ("x", "y")): "a normal left click. Use this form for almost every click.",
-    ("click", ("x", "y", "button", "action")): "a right, middle or double click.",
-    ("type", ("text", "x", "y", "submit")): "click the text field at (x, y), then type.",
-    ("type", ("text", "submit")): "type where the cursor already is.",
-    ("click_element", ("name",)): "left-click it, any kind of control. Use this form by default.",
-    ("wait_for", ("name",)): "any kind of control, default wait. Use this form by default.",
-    ("hold", ("key",)): "hold a keyboard key.",
-    ("release", ("key",)): "release a keyboard key.",
-}
 
-
-def _step_schemas(step_tool):
-    """A step tool's schemas as kinds of item in the steps list: its own
-    parameters plus "tool", its name. Short forms come first, then the full one."""
+def _step_schema(step_tool):
+    """A step tool's schema as one kind of item in the steps list: its own
+    parameters plus "tool", its name."""
     fn = step_tool["function"]
-    name, params = fn["name"], fn["parameters"]["properties"]
-
-    def schema(props, description):
-        props = {"tool": {"type": "string", "enum": [name]}, **props}
-        return {"type": "object", "description": f"{name}: {description}",
-                "properties": props, "required": list(props), "additionalProperties": False}
-
-    short = []
-    for keep in SHORT_FORMS.get(name, []):
-        props = {}
-        for key in keep:   # an option that's kept has a real value, so never null
-            props[key] = {k: v for k, v in params[key].items() if k != "description"}
-            if isinstance(props[key]["type"], list):
-                props[key]["type"] = props[key]["type"][0]
-        if name == "click" and "action" in props:
-            props["action"]["enum"] = ["click", "double_click"]   # a drag needs its end point
-        short.append(schema(props, "short form: " + SHORT_FORM_HELP[name, keep]))
-    return short + [schema(params, fn["description"])]
+    props = {"tool": {"type": "string", "enum": [fn["name"]]}, **fn["parameters"]["properties"]}
+    return {"type": "object", "description": f"{fn['name']}: {fn['description']}",
+            "properties": props, "required": list(props), "additionalProperties": False}
 
 
 # The one tool the model sees. Models tend to make a single tool call per
@@ -225,24 +191,39 @@ TOOLS = [{
             "Do actions on the computer, in order. Put EVERY action you can predict for "
             "this turn into steps (often 3 to 8): you get a new screenshot only after all "
             "of them have run. If a step fails, the steps after it are skipped. Set done "
-            "when these steps finish the whole task."),
-        "strict": True,
+            "when these steps finish the whole task. Leave out every optional field you "
+            "don't need."),
         "parameters": {
             "type": "object",
             "properties": {"steps": {
                 "type": "array",
-                "items": {"anyOf": [s for t in STEP_TOOLS for s in _step_schemas(t)]},
-                "description": "The actions to run, in order. Use a step's short form "
-                               "unless you need the options it leaves out.",
+                "items": {"anyOf": [_step_schema(t) for t in STEP_TOOLS]},
+                "description": "The actions to run, in order.",
             }, "done": {
-                "type": ["string", "null"],
+                "type": "string",
                 "description": (
-                    "null, unless these steps finish the user's whole request and their "
+                    "Leave this out unless these steps finish the user's whole request and their "
                     "result is predictable (typing, saving, simple clicks): then a one-line "
-                    "summary for the user. You then get one screenshot to confirm it worked "
-                    "before the task ends. It is ignored if any step fails."),
+                    "summary for the user. If the last step is a wait_for, finding it confirms the "
+                    "result and the task ends right away; otherwise you get one screenshot to "
+                    "confirm it worked. It is ignored if any step fails."),
+            }, "shows": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": (
+                    "Always with done, unless the last step is a wait_for: 1 to 3 words the app "
+                    "itself will newly show if it worked, like ['saved', 'added'], ['sent'] or a "
+                    "new window's title. Not what you typed, and nothing that's on screen already. "
+                    "Seeing one ends the task right away. If none shows up nothing is lost, so "
+                    "guess."),
+            }, "next": {
+                "type": "string",
+                "description": (
+                    "While these steps run, think ahead: what you expect to see and do after "
+                    "them, in under 12 words, e.g. 'results load, then click the first video'. "
+                    "You see it again next turn. Leave it out when you set done."),
             }},
-            "required": ["steps", "done"],
+            "required": ["steps"],
             "additionalProperties": False,
         },
     },
@@ -253,15 +234,29 @@ DEFAULT_FIND_MS = 2_000   # how long click_element / wait_for wait by default
 MAX_SCROLL_NOTCHES = 30
 DRAG_STEPS = 20
 TYPE_CHUNK = 8          # check whether the user wants it to stop every this many characters
-TYPE_DELAY = 0.01       # seconds between characters, so fast typing doesn't come out garbled
-WIN_SETTLE = 0.5        # seconds after a Win shortcut, so the Start menu or Run box is open
-FOCUS_DELAY = 0.15      # seconds after type() clicks a field, so it has focus before the first key
+TYPE_DELAY = 0.004      # seconds between characters, so fast typing doesn't come out garbled
+MOVE_SETTLE = 0.01      # seconds between moving the mouse and clicking
+WIN_SETTLE = 0.5        # seconds to wait at most after a Win shortcut for the Start menu or Run box
+WIN_READY = 0.1         # seconds the Start menu or Run box gets once it's in front, to take keys
+FOCUS_DELAY = 0.06      # seconds after type() clicks a field, so it has focus before the first key
+FIELD_WAIT = 1.5        # seconds type() waits at most for a text field that's still opening
 PASTE_MIN_CHARS = 20    # longer text is pasted through the clipboard instead of typed key by key
-PASTE_SETTLE = 0.3      # seconds the app gets to read the clipboard before it's put back
+PASTE_SETTLE = 0.3      # seconds the app gets to read the clipboard before it's put back (this
+                        # runs in the background: only steps that could notice wait for it)
+PASTE_KEY_GAP = 0.08    # seconds between Ctrl+V and Enter
 
 
 def _normalize(name):
     return str(name).strip().lower().replace(" ", "").replace("_", "").replace("-", "")
+
+
+def _foreground_window():
+    """Handle of the window in front, or None if we can't tell."""
+    try:
+        import ctypes
+        return ctypes.windll.user32.GetForegroundWindow()
+    except Exception:
+        return None
 
 
 class Computer:
@@ -279,6 +274,11 @@ class Computer:
         self.buttons = {"left": Button.left, "right": Button.right, "middle": Button.middle}
         self.held = {}  # what hold() pressed: label -> ("key" | "button", pynput object)
         self._held_lock = threading.Lock()
+        self._paste_lock = threading.Lock()
+        self._opener = None  # the screenshot whose steps last did something that may open a new
+                             # screen (a click, a shortcut, Enter), until type() has checked
+        self._pasted = None  # the last paste, until the user's clipboard is put back:
+                             # {"previous": text, "due": time, "timer": Timer}
         # The names listed in the keypress description, plus a few common spellings.
         self.keys = {
             "enter": Key.enter, "return": Key.enter,
@@ -324,7 +324,7 @@ class Computer:
             raise ValueError("button must be left, right or middle")
         start = self._point(shot, x, y)
         self.mouse.position = start
-        time.sleep(0.05)
+        time.sleep(MOVE_SETTLE)
 
         if action == "click":
             self.mouse.click(btn, 1)
@@ -354,8 +354,13 @@ class Computer:
         # a text field half done (clicked but not typed into).
         done = []
         if x is not None or y is not None:
-            self.mouse.position = self._point(shot, x, y)
-            time.sleep(0.05)
+            point = self._point(shot, x, y)
+            if self._opener is shot:
+                # A step of this same answer may have opened the form this
+                # field is on: don't type before the field is there.
+                self._wait_for_field(point)
+            self.mouse.position = point
+            time.sleep(MOVE_SETTLE)
             self.mouse.click(self.buttons["left"], 1)
             time.sleep(FOCUS_DELAY)
             done.append(f"clicked ({x}, {y})")
@@ -364,7 +369,7 @@ class Computer:
         if len(text) >= PASTE_MIN_CHARS and "\n" not in text and self._paste(text):
             done.append(f"pasted {len(text)} characters")
             if submit:
-                time.sleep(0.05)
+                time.sleep(PASTE_KEY_GAP)
                 self.keyboard.press(self.keys["enter"])
                 self.keyboard.release(self.keys["enter"])
                 done.append("pressed Enter")
@@ -386,11 +391,20 @@ class Computer:
             done.append("pressed Enter")
         return ", ".join(done)
 
+    def _wait_for_field(self, point):
+        self._opener = None
+        try:
+            from . import uia
+            uia.wait_for_field(point, FIELD_WAIT, self.should_stop)
+        except Exception:
+            pass   # can't tell what's on screen there: just type
+
     def _paste(self, text):
-        """Paste `text` with Ctrl+V and put the user's clipboard text back
-        afterwards. Returns False, having done nothing, when the clipboard
+        """Paste `text` with Ctrl+V. The user's clipboard text is put back
+        PASTE_SETTLE later, without holding up the next step. Returns False, having done nothing, when the clipboard
         holds something other than text (an image, copied files) that we
         couldn't put back, or can't be used: then the caller types instead."""
+        self.finish_paste()  # an earlier paste first gets its time, then the clipboard back
         try:
             previous = clipboard.get_text_if_only_text()
             clipboard.set_text(text)
@@ -403,34 +417,63 @@ class Computer:
             self.keyboard.release("v")
         finally:
             self.keyboard.release(ctrl)
-        time.sleep(PASTE_SETTLE)  # the app reads the clipboard after the keys arrive
-        try:
-            if previous:
-                clipboard.set_text(previous)
-            else:
-                clipboard.clear()
-        except Exception:
-            pass  # the text was pasted; only the old clipboard couldn't be restored
+        # The app reads the clipboard after the keys arrive, so put it back later.
+        timer = threading.Timer(PASTE_SETTLE, self.finish_paste)
+        timer.daemon = True
+        with self._paste_lock:
+            self._pasted = {"previous": previous, "due": time.monotonic() + PASTE_SETTLE,
+                            "timer": timer}
+        timer.start()
         return True
+
+    def finish_paste(self):
+        """If the last paste still has the clipboard, wait until the app has
+        had time to read it, then put the user's own text back."""
+        with self._paste_lock:
+            job, self._pasted = self._pasted, None
+            if job is None:
+                return
+            job["timer"].cancel()
+            time.sleep(max(0.0, job["due"] - time.monotonic()))
+            try:
+                if job["previous"]:
+                    clipboard.set_text(job["previous"])
+                else:
+                    clipboard.clear()
+            except Exception:
+                pass  # the text was pasted; only the old clipboard couldn't be restored
 
     def keypress(self, shot, keys):
         if not keys:
             raise ValueError("keys must not be empty")
         resolved = [self._key(k) for k in keys]
+        uses_win = self.keys["win"] in resolved
+        before = _foreground_window() if uses_win else None
         pressed = []
         try:
             for key in resolved:
                 self.keyboard.press(key)
                 pressed.append(key)
-                time.sleep(0.02)
+                if len(resolved) > 1:
+                    time.sleep(0.01)
         finally:
             for key in reversed(pressed):
                 self.keyboard.release(key)
-        if self.keys["win"] in resolved:
-            # Win and Win+R open the Start menu or Run box: give it time to
-            # appear, or the next typed keys land in the old window.
-            time.sleep(WIN_SETTLE)
+        if uses_win:
+            self._wait_for_new_window(before)
         return "pressed " + "+".join(keys)
+
+    def _wait_for_new_window(self, before):
+        """Win and Win+R open the Start menu or Run box: wait until it's in
+        front (at most WIN_SETTLE), or the next typed keys land in the old
+        window. `before` is the window that was in front."""
+        end = time.monotonic() + WIN_SETTLE
+        while time.monotonic() < end and not self.should_stop():
+            time.sleep(0.01)
+            now = _foreground_window()
+            if before and now and now != before:  # 0 while Windows is switching
+                time.sleep(WIN_READY)
+                return
 
     def _hold_target(self, key, button):
         """(label, kind, pynput object) for hold/release's key or button."""
@@ -446,7 +489,7 @@ class Computer:
     def _move_for_button(self, shot, kind, x, y):
         if kind == "button" and (x is not None or y is not None):
             self.mouse.position = self._point(shot, x, y)
-            time.sleep(0.05)
+            time.sleep(0.05)  # drags need the slower pace
 
     def hold(self, shot, key=None, button=None, x=None, y=None):
         label, kind, target = self._hold_target(key, button)
@@ -481,11 +524,11 @@ class Computer:
                     pass
         return list(held)
 
-    def scroll(self, shot, x, y, delta_x, delta_y):
+    def scroll(self, shot, x, y, delta_y, delta_x=0):
         clamp = lambda v: max(-MAX_SCROLL_NOTCHES, min(MAX_SCROLL_NOTCHES, int(v)))
         delta_x, delta_y = clamp(delta_x), clamp(delta_y)
         self.mouse.position = self._point(shot, x, y)
-        time.sleep(0.05)
+        time.sleep(MOVE_SETTLE)
         # pynput's positive dy scrolls up; ours scrolls down.
         self.mouse.scroll(delta_x, -delta_y)
         return f"scrolled ({delta_x}, {delta_y}) at ({x}, {y})"
@@ -515,8 +558,8 @@ class Computer:
         if action not in ("click", "double_click"):
             raise ValueError("action must be click or double_click")
         element = self._find(name, control_type, timeout_ms)
-        self.mouse.position = element.center
-        time.sleep(0.05)
+        self.mouse.position = element.settle().center  # menus slide while they open
+        time.sleep(MOVE_SETTLE)
         self.mouse.click(btn, 2 if action == "double_click" else 1)
         verb = "double-clicked" if action == "double_click" else "clicked"
         return f"{button}-{verb} {self._where(shot, element)}"
@@ -532,4 +575,11 @@ class Computer:
                   "click_element": self.click_element, "wait_for": self.wait_for}.get(name)
         if method is None:
             raise ValueError(f"unknown tool {name!r}")
-        return method(shot, **args)
+        if name not in ("type", "wait_for"):
+            # A click or shortcut may copy or paste: the clipboard has to hold
+            # the user's own text by then. (type sorts it out itself.)
+            self.finish_paste()
+        result = method(shot, **args)
+        if name in ("click", "click_element", "keypress") or (name == "type" and args.get("submit")):
+            self._opener = shot
+        return result
