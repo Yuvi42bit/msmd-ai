@@ -224,7 +224,9 @@ class Console:
 
     # --- /model and /tier ---
     def ask_questions(self, questions):
-        """Run /model or /tier in the chat. The bot holds still until it's done."""
+        """Run /model or /tier in the chat. The bot holds still until it's done.
+        Then the questions make way for one line on what changed, unless
+        something went wrong: that stays."""
         self.answers = answers = queue.Queue()
         self._hold_still()
 
@@ -237,15 +239,24 @@ class Console:
             return answer
 
         def work():
+            model_before, tier_before = self.model()
+            summary = "Nothing changed."
             try:
                 with model.talking_through(lambda text: self.show("said", text), ask):
-                    questions(running=True)
+                    if questions(running=True):    # it didn't work, and it has said why
+                        summary = None
             except SystemExit:    # cancelled
-                self.show("said", "Nothing changed.")
+                pass
             except Exception as e:
                 self.show("said", f"Couldn't change the model: {e}")
+                summary = None
             finally:
-                self.show("asked")
+                model_now, tier_now = self.model()
+                changed = [f"{what} to {now}" for what, before, now in (
+                    ("model", model_before, model_now), ("tier", tier_before, tier_now)) if now != before]
+                if changed:
+                    summary = "Changed " + " and ".join(changed)
+                self.show("asked", summary)
                 self.answers, self.asking = None, False
                 self._hold_still()
 
