@@ -32,7 +32,7 @@ SILENCE_RMS = 120        # quieter than this (int16 RMS) counts as silence and i
 FINAL_RETRIES = 5            # retries for the transcription that gets sent to the bot
 RETRY_SECONDS = 0.25         # pause before a retry (doubles each time)
 PARTIAL_EVERY_SECONDS = 1.0  # while you talk, how often the audio so far is transcribed, for the
-                             # pop-up and so the model can start on its answer
+                             # pop-up
 PAUSE_SECONDS = 0.25         # ...and also right away when you've been quiet this long: you may be done
 PARTIAL_POLL = 0.05          # how often to check for that pause
 PARTIAL_GAP = 0.4            # ...but leave at least this long between two of these requests
@@ -141,9 +141,7 @@ def transcribe(wav_bytes, retries=0):
             time.sleep(RETRY_SECONDS * 2 ** attempt)
             continue
         if response.status_code >= 400:
-            error = RuntimeError(explain_http_error(response.status_code, response.text[:300]))
-            error.status = response.status_code
-            raise error
+            raise RuntimeError(explain_http_error(response.status_code, response.text[:300]))
         return (response.json().get("text") or "").strip()
 
 
@@ -188,7 +186,8 @@ class ShiftDictation:
       on_listening()    held long enough: it's really a dictation
       on_partial(text)  while Shift is held: what's been said so far (about once a second,
                         and when you pause)
-      on_draft(text)    the same, when it's a good moment to start on the answer
+      on_draft(text)    the same, but only when you've paused: a good moment to start on
+                        the answer, as you may be done
       on_transcribing() Shift released, the audio is being turned into text
       on_text(text)     what was said (only called with non-empty text)
       on_error(error)
@@ -204,10 +203,6 @@ class ShiftDictation:
         self.on_transcribing = on_transcribing or nothing
         self.on_partial = on_partial
         self.on_draft = on_draft or nothing
-        # Set once OpenRouter refused a transcription because another request
-        # was running (it does that when the balance is low): from then on
-        # only draft when the user pauses, so drafts don't hold up the voice.
-        self._low_balance = False
         self.on_error = on_error or nothing
         self.on_done = on_done or nothing
 
@@ -268,7 +263,8 @@ class ShiftDictation:
         are left to the final transcription to report. `heard` always
         describes the newest one: {"length", "over", "text" once it's there}."""
         last = time.time()
-        held_back = ""   # text that wasn't drafted, because the user was still talking
+        undrafted = ""   # what's been heard, until on_draft gets it: never while the user is
+                         # talking, as each draft costs a request and more words make it useless
         while not stop.wait(PARTIAL_POLL):
             if cancel.is_set():
                 return
@@ -276,9 +272,9 @@ class ShiftDictation:
             new = samples[heard.get("length", 0):]
             pause = int(PAUSE_SECONDS * SAMPLE_RATE)
             paused = len(new) > pause and is_quiet(new[-pause:])
-            if held_back and len(new) > pause and is_quiet(new):
-                self.on_draft(held_back)   # that was everything, and now it's quiet
-                held_back = ""
+            if undrafted and is_quiet(samples[-pause:]) and is_quiet(new):
+                self.on_draft(undrafted)   # that was everything so far, and now it's quiet
+                undrafted = ""
             if time.time() - last < (PARTIAL_GAP if paused else PARTIAL_EVERY_SECONDS):
                 continue
             if is_silent(samples) or is_quiet(new):
@@ -289,20 +285,14 @@ class ShiftDictation:
             heard.update(length=len(samples), over=over)
             try:
                 text = heard["text"] = clean(transcribe(to_wav(samples)))
-            except Exception as e:
+            except Exception:
                 heard["length"] = 0   # nothing was heard: the next try starts over
-                if getattr(e, "status", None) == 402:
-                    self._low_balance = True
                 continue
             finally:
                 over.set()
             if text and not stop.is_set() and not cancel.is_set():
                 self.on_partial(text)
-                held_back = ""
-                if paused or not self._low_balance:
-                    self.on_draft(text)
-                else:
-                    held_back = text
+                undrafted = text
 
     def _record(self, stop, cancel, heard):
         try:

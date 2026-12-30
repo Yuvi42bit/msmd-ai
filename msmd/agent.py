@@ -87,7 +87,7 @@ MAX_STEPS_PER_MESSAGE = 60    # pause and check in after this many model turns w
 MAX_API_FAILURES = 3
 BALANCE_RETRIES = 4           # try again this often when OpenRouter says the balance is empty
 INSTANT_COMMANDS = True       # do things like "scroll down" without asking the model (instant.py)
-DRAFT_WHILE_TALKING = True    # start on the answer while you're still talking; nothing is done
+DRAFT_WHILE_TALKING = True    # start on the answer when you pause while talking; nothing is done
                               # until you let go of Shift, and only if the words didn't change
 DRAFT_MAX_SECONDS = 30        # a draft older than this isn't used
 REPEAT_LIMIT = 3              # warn the model after this many turns in a row with the same actions
