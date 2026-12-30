@@ -15,6 +15,7 @@ then the msmd command is set up again (see launcher.py), because uv may bring
 back msmd.exe.
 """
 
+import contextlib
 import os
 import shutil
 import subprocess
@@ -74,6 +75,35 @@ def _run(command, **options):
     return result.returncode, result.stdout.strip()
 
 
+@contextlib.contextmanager
+def without_background():
+    """Close the MSMD in the background, as it would keep files in use and run
+    the old version, and start it again afterwards."""
+    try:
+        was_running = background.stop()
+    except Exception:
+        was_running = False
+    try:
+        yield
+    finally:
+        if was_running:
+            background.start()
+
+
+def _folder():
+    """Where to run Python so that it finds the installed MSMD. It looks for msmd
+    in the current folder first, and the user may be in one that has another
+    copy of it."""
+    return SOURCE_DIR if install_kind() == "git" else os.path.dirname(sys.executable)
+
+
+def installed_version():
+    """Ask the installed MSMD, in a new Python: this one still has the old code
+    loaded. Returns (exit code, its version or what went wrong)."""
+    code, output = _run([sys.executable, "-m", "msmd", "version"], cwd=_folder())
+    return code, output.split()[-1] if code == 0 and output else output
+
+
 def update():
     """Run `msmd update`. Returns the exit code."""
     # Once the files are replaced, everything about the new version runs in a
@@ -87,35 +117,25 @@ def update():
         return 1
 
     print("Updating MSMD...", flush=True)
-    try:
-        in_background = background.stop()   # it would keep files in use, and run the old version
-    except Exception:
-        in_background = False
-    try:
+    with without_background():
         return _update(kind, command)
-    finally:
-        if in_background:
-            background.start()
 
 
 def _update(kind, command):
     """The part of update() that changes things. Returns the exit code."""
-    # Python looks for msmd in the current folder first, and the user may be in
-    # one that has another copy of it.
-    folder = SOURCE_DIR if kind == "git" else os.path.dirname(sys.executable)
     code, output = _run(command)
     if code == 0 and kind == "uv":
-        code, output = _run([sys.executable, "-m", "msmd", "install-launcher"], cwd=folder)
+        code, output = _run([sys.executable, "-m", "msmd", "install-launcher"], cwd=_folder())
     if code == 0 and kind == "git":
         code, output = _run([sys.executable, "-m", "pip", "install", "-q", "-r",
                              os.path.join(SOURCE_DIR, "requirements.txt")])
     if code == 0:
-        code, output = _run([sys.executable, "-m", "msmd", "version"], cwd=folder)
+        code, output = installed_version()
     if code != 0:
         print(output)
         print("The update failed (see above). Close every other MSMD window and try again.")
         return code
-    version = output.split()[-1]
+    version = output
     if version == __version__:
         print(f"You already have the newest version, {version}.")
     else:

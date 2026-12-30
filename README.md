@@ -44,6 +44,7 @@ Other commands:
 | `msmd model` | The same as `/model`, without starting MSMD |
 | `msmd update` | Update MSMD to the newest version |
 | `msmd version` | Show the version |
+| `msmd set version 1.4.1` | Change to that version, older or newer. `msmd update` goes back to the newest |
 | `msmd --help` | List the commands |
 
 MSMD controls your real mouse and keyboard, so press Shift+P if you need it to stop.
