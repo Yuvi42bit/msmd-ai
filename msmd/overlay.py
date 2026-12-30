@@ -98,6 +98,7 @@ class OverlayState:
         self.voice_text = ""       # what's been heard so far while dictating
         self.thinking_since = 0.0
         self.last_change = time.time()
+        self.alone = False         # there's no chat window
         self.started = False       # the bot has done something: stop showing the greeting
 
     def handle(self, kind, data):
@@ -115,6 +116,8 @@ class OverlayState:
         elif kind == "done":
             self.reply = data.get("text") or self.reply
             self.reasoning = ""
+        elif kind == "note":
+            self.reply = data.get("text", "")
         elif kind == "status":
             if data.get("state") != "idle":
                 self.started = True
@@ -147,7 +150,10 @@ class OverlayState:
         elif self.state == "acting":
             key, status = "acting", "Working: " + (self.tool or "...")
         elif self.state == "error":
-            key, status = "error", "Couldn't reach the model - see the terminal"
+            key, status = "error", ("Couldn't reach the model" if self.alone
+                                    else "Couldn't reach the model - see the terminal")
+        elif self.alone:
+            key, status = "idle", "Ready - hold Shift to talk"
         else:
             key, status = "idle", ("Ready - hold Shift to talk, or type in the terminal"
                                    if self.started else "Hi! I am MSMD. I can control your computer.")
@@ -165,9 +171,13 @@ class OverlayState:
 
 
 class Overlay:
-    def __init__(self, agent):
+    def __init__(self, agent, on_close=None):
+        """`on_close`: MSMD runs without a window, so the pop-up gets a ✕ that
+        calls this."""
         self.agent = agent
+        self.on_close = on_close
         self.model = OverlayState()
+        self.model.alone = on_close is not None
         self.events = queue.Queue()
         self.excluded_from_capture = False
         self._ready = threading.Event()
@@ -179,6 +189,10 @@ class Overlay:
 
     def set_voice_text(self, text):
         self.events.put(("voice_text", {"text": text}))
+
+    def note(self, text):
+        """Something the user should know, when there's no chat to show it in."""
+        self.events.put(("note", {"text": text}))
 
     def start(self):
         threading.Thread(target=self._run, daemon=True).start()
@@ -231,6 +245,16 @@ class Overlay:
         grip = tk.Label(root, text="\u25e2", bg=BG, fg=DIM, font=("Segoe UI", 8),
                         cursor="size_nw_se")
         grip.place(relx=1.0, rely=1.0, anchor="se")
+
+        if self.on_close:
+            cross = tk.Label(root, text="\u2715", bg=BG, fg=DIM, font=("Segoe UI", 8), cursor="hand2")
+            cross.place(relx=1.0, rely=0.0, anchor="ne")
+
+            def close(event):
+                self.on_close()
+                return "break"    # it isn't the start of a drag
+
+            cross.bind("<ButtonPress-1>", close)
 
         root.update_idletasks()
         hwnd = self._style_window(root, user32)

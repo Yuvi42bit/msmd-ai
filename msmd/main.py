@@ -13,10 +13,14 @@ typing to steer it at any time.
   /clear       forget the conversation and start fresh
   /quit        exit
 
+Closing this window doesn't stop MSMD: you can still hold Shift to talk. To
+close it then, click the ✕ on the pop-up or type  msmd stop
+
 While you're typing or talking the bot holds still, so it can't click away
 from this window mid-sentence. When you finish, it reads your message.
 """
 
+import os
 import queue
 import sys
 import threading
@@ -36,6 +40,8 @@ HELP = __doc__.split("\n\n", 1)[1].strip()
 USAGE = f"""MSMD {__version__} - Monkey See Monkey Do, an AI that uses your Windows computer.
 
   msmd            start MSMD
+  msmd background start MSMD without its window: hold Shift to talk
+  msmd stop       close the MSMD that runs in the background
   msmd key        show your OpenRouter API key, and change it
   msmd model      choose which AI model MSMD uses
   msmd update     update MSMD to the newest version
@@ -64,6 +70,8 @@ class Console:
     type. ui.py draws it. Any thread may call this; see `events`."""
 
     STATUS = {"thinking": "Thinking", "acting": "Working", "replanning": "Got it, re-planning"}
+
+    close = None      # what the ✕ on the pop-up does; without this, there's no ✕
 
     def __init__(self, agent):
         self.agent = agent
@@ -277,11 +285,35 @@ class Console:
             self.log(f"Couldn't copy that: {e}")
 
 
+class Background(Console):
+    """Takes the chat's place when there's no window: only the pop-up shows
+    what happens. See background.py."""
+
+    overlay = None
+
+    def run(self, quit_event):
+        """Until the user closes it, or opens the chat."""
+        from .background import is_set
+        while self.running and not is_set(quit_event):
+            time.sleep(0.1)
+
+    def close(self):
+        self.running = False
+
+    def show(self, what, *args):
+        pass          # there's no chat
+
+    def log(self, text):
+        important = ("error" in text.lower() or "(HTTP " in text or text.startswith("Voice input off"))
+        if important and self.overlay:
+            self.overlay.note(text)
+
+
 def start_overlay(console):
     """The pop-up at the top of the screen. Returns None if it can't start."""
     try:
         from .overlay import Overlay
-        overlay = Overlay(console.agent).start()
+        overlay = Overlay(console.agent, on_close=console.close).start()
     except Exception as e:  # e.g. Python installed without tkinter
         console.log(f"Pop-up off: {e}")
         return None
@@ -356,6 +388,14 @@ def run_command(args):
     if command == "install-launcher":   # used by the installer and `msmd update`
         from .launcher import launcher_command
         return launcher_command()
+    if command == "background":
+        from .background import background_command
+        return background_command()
+    if command == "stop":
+        from .background import stop_command
+        return stop_command()
+    if command == "run-background":     # what `msmd background` and closing the window start
+        return run_background()
     if command in ("key", "--key", "api-key"):
         from .apikey import key_command
         return key_command()
@@ -375,6 +415,58 @@ def run_command(args):
     return 2
 
 
+def start_agent(console_class, terminal):
+    """Start everything but the chat itself. `terminal` is the window that MSMD
+    runs in, if there is one. Returns (console, a function that cleans up)."""
+    from . import screen, uia
+    from .agent import Agent, warm_connection
+    from .hotkeys import start_hotkeys
+    from .screen import capture, make_dpi_aware, screen_signature
+    from .tools import Computer
+
+    make_dpi_aware()  # before anything touches the screen or the mouse
+
+    agent = Agent(Computer(), capture, screen_signature=screen_signature, warm_up=warm_connection)
+    if terminal:
+        agent.terminal = terminal
+        screen.own_window = lambda: uia.where_visible(agent.terminal)
+    console = console_class(agent)
+    threading.Thread(target=agent.run, daemon=True).start()
+
+    overlay = console.overlay = start_overlay(console) if SHOW_OVERLAY else None
+    if overlay and not overlay.excluded_from_capture:
+        agent.watch_screen = False  # it would see the pop-up move, not just the apps
+    start_hotkeys(on_pause=console.pause_key, dictation=make_dictation(console, overlay))
+
+    def clean_up():
+        agent.stop()
+        agent.release_held("the bot is closing")  # don't leave a key stuck down
+        agent.computer.finish_paste()  # or your clipboard text swapped out
+
+    return console, clean_up
+
+
+def run_background():
+    """MSMD without a window. Returns the exit code."""
+    from . import background
+    from .apikey import read_saved_key
+
+    if sys.platform != "win32":
+        return 1
+    quit_event, already_running = background.announce(background.BACKGROUND)
+    # A chat that was just closed needs a moment. One that stays is another
+    # window: it already listens for Shift, and two would both answer.
+    if already_running or not background.wait_until_gone(background.CHAT, 3):
+        return 0
+    if not os.environ.get("OPENROUTER_API_KEY"):
+        os.environ["OPENROUTER_API_KEY"] = read_saved_key() or ""
+    console, clean_up = start_agent(Background, None)
+    if console.overlay:       # without the pop-up you couldn't see that it's running
+        console.run(quit_event)
+    clean_up()
+    return 0
+
+
 def main(args=None):
     code = run_command(sys.argv[1:] if args is None else args)
     if code is not None:
@@ -382,36 +474,23 @@ def main(args=None):
     if sys.platform != "win32":
         sys.exit("This bot runs on Windows.")
 
-    from . import screen, uia
-    from .agent import Agent, warm_connection
+    from . import background
     from .apikey import ensure_api_key
-    from .hotkeys import start_hotkeys
-    from .screen import capture, make_dpi_aware, screen_signature
-    from .tools import Computer
 
     if not sys.stdout.isatty():
         sys.exit("MSMD needs a terminal window, such as Windows Terminal or PowerShell.")
     ensure_api_key()  # asks for a key (and saves it) if there's no working one; checks the balance
-    make_dpi_aware()  # before anything touches the screen or the mouse
+    background.announce(background.CHAT)
+    background.stop()  # this window takes over
 
-    agent = Agent(Computer(), capture, screen_signature=screen_signature, warm_up=warm_connection)
-    agent.terminal = foreground_window()   # the window you started MSMD from
-    screen.own_window = lambda: uia.where_visible(agent.terminal)
-    console = Console(agent)
-    threading.Thread(target=agent.run, daemon=True).start()
-
-    overlay = start_overlay(console) if SHOW_OVERLAY else None
-    if overlay and not overlay.excluded_from_capture:
-        agent.watch_screen = False  # it would see the pop-up move, not just the apps
-    start_hotkeys(on_pause=console.pause_key, dictation=make_dictation(console, overlay))
+    console, clean_up = start_agent(Console, foreground_window())   # the window you started MSMD from
+    background.keep_running_when_closed(clean_up)
     try:
         console.run()
     except KeyboardInterrupt:
         pass
     finally:
-        agent.stop()
-        agent.release_held("the bot is closing")  # don't leave a key stuck down
-        agent.computer.finish_paste()  # or your clipboard text swapped out
+        clean_up()
         print("Bye.")
 
 

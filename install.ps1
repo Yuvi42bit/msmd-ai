@@ -76,6 +76,8 @@ function Install-Msmd {
     }
 
     # 3. MSMD, with the msmd command on PATH
+    # An MSMD that runs in the background would keep its files in use.
+    if (Get-Command msmd -ErrorAction SilentlyContinue) { try { & msmd stop *> $null } catch { } }
     Say "Installing MSMD from $Source..."
     & uv tool install --upgrade --force --reinstall --refresh --python ">=$MinPython" $Source
     if ($LASTEXITCODE -ne 0 -and -not $env:MSMD_SOURCE) {
