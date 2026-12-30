@@ -99,6 +99,14 @@ def own_window():
     return None
 
 
+def _own_spot():
+    """own_window(), or None if it fails: then MSMD's window counts like any other."""
+    try:
+        return own_window()
+    except Exception:
+        return None
+
+
 def _without(blocks, spot, left, top, block_width, block_height):
     """Blank the blocks where a window shows. `spot` is from own_window()."""
     rows, cols = blocks.shape
@@ -137,7 +145,7 @@ def capture():
     mouse cursor drawn in."""
     with mss.mss() as sct:
         monitor = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
-        spot = own_window()
+        spot = _own_spot()
         shot = sct.grab(monitor)
         mouse = cursor_position()
     image = _to_image(shot)
@@ -176,5 +184,5 @@ def screen_signature():
     MSMD's own window is left out, as its monkey and chat are always moving."""
     with mss.mss() as sct:
         monitor = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
-        spot = own_window()
+        spot = _own_spot()
         return _signature(sct.grab(monitor), monitor["left"], monitor["top"], spot)
