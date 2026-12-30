@@ -32,11 +32,14 @@ Then type what you want it to do and press Enter, for example
 | `/tier` | Choose the model's tier: cheaper or faster |
 | Ctrl+C | Copy the text you selected with the mouse; with none selected, close MSMD |
 | `/quit` | Close MSMD |
+| Close the window | MSMD keeps running: hold Shift to talk. Click the ✕ on the pop-up to close it |
 
 Other commands:
 
 | Command | What it does |
 | --- | --- |
+| `msmd background` | Start MSMD without its window: hold Shift to talk |
+| `msmd stop` | Close the MSMD that runs in the background |
 | `msmd key` | Show your API key and change it |
 | `msmd model` | The same as `/model`, without starting MSMD |
 | `msmd update` | Update MSMD to the newest version |

@@ -20,7 +20,7 @@ import shutil
 import subprocess
 import sys
 
-from . import __version__
+from . import __version__, background
 
 PACKAGE = "msmd-ai"
 SOURCE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -87,6 +87,19 @@ def update():
         return 1
 
     print("Updating MSMD...", flush=True)
+    try:
+        in_background = background.stop()   # it would keep files in use, and run the old version
+    except Exception:
+        in_background = False
+    try:
+        return _update(kind, command)
+    finally:
+        if in_background:
+            background.start()
+
+
+def _update(kind, command):
+    """The part of update() that changes things. Returns the exit code."""
     # Python looks for msmd in the current folder first, and the user may be in
     # one that has another copy of it.
     folder = SOURCE_DIR if kind == "git" else os.path.dirname(sys.executable)
