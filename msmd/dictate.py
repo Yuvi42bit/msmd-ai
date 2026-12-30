@@ -188,8 +188,7 @@ class ShiftDictation:
       on_listening()    held long enough: it's really a dictation
       on_partial(text)  while Shift is held: what's been said so far (about once a second,
                         and when you pause)
-      on_draft(text, paused)   the same, when it's a good moment to start on the answer; paused
-                        if the user is quiet right now
+      on_draft(text)    the same, when it's a good moment to start on the answer
       on_transcribing() Shift released, the audio is being turned into text
       on_text(text)     what was said (only called with non-empty text)
       on_error(error)
@@ -278,7 +277,7 @@ class ShiftDictation:
             pause = int(PAUSE_SECONDS * SAMPLE_RATE)
             paused = len(new) > pause and is_quiet(new[-pause:])
             if held_back and len(new) > pause and is_quiet(new):
-                self.on_draft(held_back, True)   # that was everything, and now it's quiet
+                self.on_draft(held_back)   # that was everything, and now it's quiet
                 held_back = ""
             if time.time() - last < (PARTIAL_GAP if paused else PARTIAL_EVERY_SECONDS):
                 continue
@@ -301,7 +300,7 @@ class ShiftDictation:
                 self.on_partial(text)
                 held_back = ""
                 if paused or not self._low_balance:
-                    self.on_draft(text, paused)
+                    self.on_draft(text)
                 else:
                     held_back = text
 

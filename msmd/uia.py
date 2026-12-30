@@ -293,11 +293,6 @@ def kind_at(point):
     return CONTROL_TYPES.get(element.CurrentControlType, "other")
 
 
-def name_at(point):
-    """Name of whatever is on screen at `point`."""
-    return _client()[0].ElementFromPoint(wt.POINT(*point)).CurrentName or ""
-
-
 def describe_nearby(seen, limit=12):
     """A short list of clickable controls that are on screen, for error messages."""
     names, out = set(), []

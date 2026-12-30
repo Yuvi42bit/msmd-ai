@@ -29,7 +29,6 @@ from .config import CHAT_MODEL, CHAT_PROVIDER, OPENROUTER_URL, SUMMARY_MODEL, au
 from . import instant
 from .instant import front_window
 from .prompt import SYSTEM_PROMPT
-from .speech import WAIT_REPLY, Speech, changes_mind, is_risky, is_wait
 from .tools import ACTIONS_TOOL, MAX_WAIT_MS, TOOLS
 
 REASONING_EFFORT = "none"     # none / minimal / low / medium / high: higher is slower but more
@@ -81,11 +80,7 @@ VERIFY_DONE = True            # when the model sets done, look at one more scree
 MAX_STEPS_PER_MESSAGE = 60    # pause and check in after this many model turns without a user message
 MAX_API_FAILURES = 3
 BALANCE_RETRIES = 4           # try again this often when OpenRouter says the balance is empty
-LOW_BALANCE_SECONDS = 60      # after that happened while you talk, don't drop a request to ask again
-                              # with newer words for this long: the new one would be refused
 INSTANT_COMMANDS = True       # do things like "scroll down" without asking the model (instant.py)
-ACT_WHILE_TALKING = True      # do what's already clear while you're still talking (Agent.hear).
-                              # False: only think ahead (next line)
 DRAFT_WHILE_TALKING = True    # start on the answer while you're still talking; nothing is done
                               # until you let go of Shift, and only if the words didn't change
 DRAFT_MAX_SECONDS = 30        # a draft older than this isn't used
@@ -337,13 +332,6 @@ class Agent:
         self._clear_requested = threading.Event()
         self._draft = None                  # see draft()
         self._draft_lock = threading.Lock()
-        self._speech = None                 # the dictation going on, see hear()
-        self._speech_lock = threading.Lock()
-        self._live = None                   # the dictation the current turn is about, if it's
-                                            # about unfinished words
-        self._low_balance_until = 0.0       # until then, only one request at a time while talking
-        self._speech_note = ""              # told to the model with the finished message
-        self.free_shift = lambda: None      # makes the Shift the user holds not count (main.py)
         self._acting_off = None             # timer that clears `acting` once the keys have landed
         self._acted_at = 0.0                # when the last step finished
         self._released_note = ""            # told to the model on its next step
@@ -384,29 +372,7 @@ class Agent:
 
     # --- called from the UI thread ---
     def send(self, text):
-        with self._speech_lock:
-            speech = self._speech
-            if speech and speech.talking:
-                if speech.asked is not None and _same_words(speech.asked, text):
-                    speech.final = text   # the model is already on exactly this
-                    return
-                speech.over = True
-            self.inbox.put(text)
-
-    def hear(self, text, paused=True):
-        """The user is dictating and has said `text` so far; `paused` if
-        they're quiet now. Start on it right away: the agent thread does what's
-        already certain, and takes another turn whenever there are new words.
-        Called from the dictation thread, between hold("voice") and release."""
-        if not ACT_WHILE_TALKING:
-            self.draft(text)
-            return
-        with self._speech_lock:
-            speech = self._speech
-            if speech is None or not speech.talking or _same_words(speech.text, text):
-                return
-            speech.changed_mind |= changes_mind(speech.asked or "", text)
-            speech.text, speech.paused = text, paused
+        self.inbox.put(text)
 
     def clear(self):
         """Forget the conversation (takes effect before the next step)."""
@@ -418,30 +384,17 @@ class Agent:
 
     def hold(self, reason):
         """The user is typing or talking: hold still until release(reason)."""
-        if reason == "voice" and ACT_WHILE_TALKING:
-            self._speech = Speech(self.busy)
         self.holds.add(reason)
         self.warm_up()   # a message is coming: have the connection ready
 
     def release(self, reason):
         if reason == "voice" and self.inbox.empty():
             self.drop_draft()   # nothing was sent after all
-        if reason == "voice":
-            with self._speech_lock:
-                if self._speech and self._speech.talking:
-                    self._speech.cancelled = True
         self.holds.discard(reason)
 
     @property
     def paused(self):
-        return self.manual_pause.is_set() or self._held_back()
-
-    def _held_back(self):
-        """The user is typing, or has started talking and no words are there
-        yet. (Once there are words, it works on them.)"""
-        speech = self._speech
-        return bool(self.holds - {"voice"}) or (
-            "voice" in self.holds and not (speech and speech.text))
+        return self.manual_pause.is_set() or bool(self.holds)
 
     def interruption(self):
         """Why the current step should stop, or None to carry on."""
@@ -449,21 +402,9 @@ class Agent:
             return "the agent was stopped"
         if not self.inbox.empty():
             return "the user sent a new message"
-        speech = self._live
-        if speech and speech.cancelled:
-            return "the user cancelled what they were saying"
-        if speech and speech.changed_mind and not speech.final:
-            return "the user is changing what they asked for"
-        if speech is None and self._new_words():
-            return "the user is saying something new"
         if self.paused:
             return "the user paused you"
         return None
-
-    def _new_words(self):
-        """The user is talking and the model hasn't been told anything of it."""
-        speech = self._speech
-        return bool(speech and speech.talking and speech.text and speech.asked is None)
 
     # --- keys and buttons held with the hold tool ---
     def held(self):
@@ -497,28 +438,13 @@ class Agent:
                     self._last_actions, self._repeats, self._repeat_note = None, 0, ""
                     self._check_note, self._nudged, self._checking = "", False, False
                     self._generation += 1
-                    self._speech_note = ""
-                    if self._speech:
-                        self._speech.settled = True
                     self.busy = False
                     self.release_held("the conversation was cleared")
                     self._set_state("idle")
                 if self.paused and self.held():
                     self.release_held("the user took over")
-                speech = self._speech
-                if speech and not speech.settled and not speech.talking:
-                    self._settle(speech)
-                    continue
-                talking = speech is not None and speech.talking
-                if self.paused or (not talking and not self.busy and self.inbox.empty()):
+                if self.paused or (not self.busy and self.inbox.empty()):
                     time.sleep(0.01)
-                    continue
-                if talking:
-                    if self.inbox.empty() and not (
-                            speech.waiting and _same_words(speech.text, speech.asked)):
-                        self._live_step(speech)
-                    else:
-                        time.sleep(0.01)
                     continue
                 self.step()
             except Exception as e:  # never let the thread die
@@ -548,7 +474,8 @@ class Agent:
         if len(new_texts) == 1 and not was_busy and self._run_instantly(new_texts[0]):
             return
 
-        notes = self._take_notes()
+        notes = self._released_note + self._repeat_note + self._check_note
+        self._released_note = self._repeat_note = self._check_note = ""
         looks = 0
         draft = self._take_draft(new_texts, notes)
         while True:
@@ -568,116 +495,6 @@ class Agent:
             looks += 1
             self.messages.pop()
         self._handle_answer(message, new_texts, shot)
-
-    def _take_notes(self):
-        notes = self._speech_note + self._released_note + self._repeat_note + self._check_note
-        self._speech_note = self._released_note = self._repeat_note = self._check_note = ""
-        return notes
-
-    # --- live: working while the user is still talking ---
-    def _live_step(self, speech):
-        """One turn about what the user has said so far. The model does what's
-        certain already, or answers WAIT_REPLY; anything else it says is kept
-        until the user has finished (speech.reply)."""
-        with self._speech_lock:
-            if not speech.talking:
-                return
-            same = _same_words(speech.text, speech.asked or "")
-            speech.asked = speech.text
-            speech.changed_mind = speech.waiting = speech.paused = False
-            speech.reply = None
-        speech.looks = speech.looks + 1 if same else 0
-        self._live = speech
-        try:
-            self._set_state("thinking")
-            self._prepare_history()
-            found = self._instant(speech.asked) if not self.busy else None
-            if found:
-                self._live_instantly(speech, *found)
-                return
-            notes = self._take_notes()
-            shot = self.capture()
-            self.messages.append({"role": "user", "content": self._describe(
-                [], shot, notes, so_far=speech.asked)})
-            self.messages = _without_old_screenshots(self.messages)
-            try:
-                message = self._call_interruptibly(shot, speech.looks <= MAX_FRESH_LOOKS,
-                                                   speech=speech)
-            except Exception as e:
-                # Not worth troubling the user with while they talk: the
-                # finished message is sent anyway, and reports what's wrong.
-                self.messages.pop()
-                if getattr(e, "status", None) == 402 and speech.looks < BALANCE_RETRIES:
-                    # Another request holds back the balance (see _ask_model).
-                    self._low_balance_until = time.monotonic() + LOW_BALANCE_SECONDS
-                    time.sleep(0.25)
-                else:
-                    speech.waiting = True
-                return
-            if message in (_STEERED, _STALE):
-                self.messages.pop()
-                return
-            with self._speech_lock:
-                final = speech.final
-                speech.settled = bool(final)
-            if final:   # they finished meanwhile, and that was the whole message
-                self._live = None
-                self.messages[-1]["content"][0]["text"] = "User: " + final
-                self._handle_answer(message, [final], shot)
-            elif message.get("tool_calls"):
-                self.busy = speech.acted = True
-                self._handle_answer(message, [], shot, speech)
-            else:
-                self.messages.pop()
-                text = (message.get("content") or "").strip()
-                speech.waiting = True
-                speech.reply = None if is_wait(text) or _promises_action(text) else text
-        finally:
-            self._live = None
-
-    def _live_instantly(self, speech, steps, reply, shot):
-        """An instant command, but the user may go on ("scroll down... to the
-        end"): do it now only if it's harmless."""
-        speech.waiting = True
-        if any(step["tool"] != "scroll" for step in steps) and not reply.startswith("Opening"):
-            return   # step() does it once they've finished
-        call = _make_call(steps)
-        self.messages.append({"role": "user", "content": _so_far(speech.asked)})
-        self.messages.append({"role": "assistant", "content": None, "tool_calls": [call]})
-        self.busy = speech.acted = True
-        self._set_state("acting")
-        state = self._run_tool_calls([call], shot)
-        if not (state["failed"] or state["interrupted"]):
-            speech.reply = reply
-        self._wait_for_screen(self._acted_at)
-
-    def _settle(self, speech):
-        """The user has finished talking (or cancelled) between two turns."""
-        speech.settled = True
-        if speech.cancelled:
-            if speech.asked is not None and not speech.was_busy:
-                self._finish()
-            return
-        if speech.final and speech.reply is not None:   # everything is done: say so
-            self.messages.append({"role": "user", "content": "User: " + speech.final})
-            self.messages.append({"role": "assistant", "content": speech.reply})
-            self.emit("turn")
-            self.emit("done", text=speech.reply, tools=0)
-            self._finish()
-            return
-        if speech.acted:
-            self._speech_note = (" The user has finished talking; this is their whole message. What "
-                                 "you did while they talked is above: carry on from there, and don't "
-                                 "do any of it twice.")
-        if speech.final:
-            self.inbox.put(speech.final)
-
-    def _finish(self):
-        """The task is over: wait for the user."""
-        self.busy = False
-        self.release_held("the task is done")
-        self._released_note = ""
-        self._set_state("idle")
 
     # --- instant commands ---
     def _instant(self, text):
@@ -701,7 +518,8 @@ class Agent:
         steps, reply, shot = found
         self.emit("turn")
         self._set_state("acting")
-        call = _make_call(steps, done=reply)
+        call = {"id": f"call_{uuid.uuid4().hex[:12]}", "type": "function", "function": {
+            "name": ACTIONS_TOOL, "arguments": json.dumps({"steps": steps, "done": reply})}}
         self.messages.append({"role": "user", "content": "User: " + text})
         self.messages.append({"role": "assistant", "content": None, "tool_calls": [call]})
         state = self._run_tool_calls([call], shot)
@@ -774,13 +592,10 @@ class Agent:
             return None
         return draft
 
-    def _describe(self, new_texts, shot, notes, so_far=None):
-        """The user message for one step: what they said (`so_far`: what they
-        said while they're still talking), facts about the screen, and the
-        screenshot."""
+    def _describe(self, new_texts, shot, notes):
+        """The user message for one step: what they said, facts about the
+        screen, and the screenshot."""
         content = [{"type": "text", "text": "User: " + t} for t in new_texts]
-        if so_far is not None:
-            content.append({"type": "text", "text": _so_far(so_far)})
         info = f"Current screenshot: {shot.width}x{shot.height} pixels."
         if shot.cursor:
             info += f" Mouse cursor at ({shot.cursor[0]}, {shot.cursor[1]})."
@@ -797,9 +612,7 @@ class Agent:
         })
         return content
 
-    def _handle_answer(self, message, new_texts, shot, speech=None):
-        """Store the answer and run what hasn't run yet. `speech`: the answer
-        is about unfinished words, so its summary waits until they're finished."""
+    def _handle_answer(self, message, new_texts, shot):
         if message is None:
             self._set_state("error")
             return
@@ -828,7 +641,10 @@ class Agent:
                                 "nothing happened. If the task isn't finished, call actions now.")
             return
         if not tool_calls:
-            self._finish()
+            self.busy = False
+            self.release_held("the task is done")
+            self._released_note = ""
+            self._set_state("idle")
             return
 
         self._set_state("acting")
@@ -854,12 +670,12 @@ class Agent:
         if done and self.interruption() is None:
             # The model said these steps finish the task and they all worked:
             # end now instead of spending another turn looking at the result.
-            if speech:
-                speech.reply, speech.waiting = done, True
-                return
             self.messages.append({"role": "assistant", "content": done})
             self.emit("done", text=done, tools=0)
-            self._finish()
+            self.busy = False
+            self.release_held("the task is done")
+            self._released_note = ""
+            self._set_state("idle")
             return
         self.steps_since_user += 1
         if self.steps_since_user >= MAX_STEPS_PER_MESSAGE:
@@ -920,13 +736,12 @@ class Agent:
         self._apply_summary()
         self._start_summary()
 
-    def _call_interruptibly(self, shot, watch=False, answer=None, speech=None):
+    def _call_interruptibly(self, shot, watch=False, answer=None):
         """Call the model in a helper thread so a new user message (or quitting)
         doesn't have to wait for a slow answer. `answer` is a request that's
         already running (a draft), if there is one. Returns _STEERED if abandoned,
         or, with `watch`, _STALE if the screen changed before a step ran or
-        the model isn't answering. With `speech` (the user is still talking)
-        nothing it says is shown until it acts or they've finished.
+        the model isn't answering.
 
         With STREAM_TOOLS, each step of an `actions` call runs here as soon as
         it has streamed in, while the model is still writing the next one. The
@@ -936,19 +751,10 @@ class Agent:
         repeat it."""
         ran = {}                  # call index -> {"call", "steps", "lines"} for steps handed over
         state = {"interrupted": None, "failed": None}
+        self.emit("turn")
         if answer is None:
             answer = _Answer(self, list(self.messages))
-        shown = False
-
-        def show():
-            nonlocal shown
-            if not shown:
-                shown = True
-                self.emit("turn")
-                answer.go_live()
-
-        if speech is None:
-            show()
+        answer.go_live()
         result, pending, cancel = answer.result, answer.pending, answer.cancel
 
         stale, stop_watching = threading.Event(), answer.keep   # keep: don't ask again any more
@@ -961,16 +767,6 @@ class Agent:
                 cancel.set()  # the rest is ignored
                 stop_watching.set()
                 return _STEERED
-            if speech is not None and not speech.final and not ran and (
-                    speech.cancelled or speech.changed_mind
-                    or speech.paused and not answer.heard.is_set()
-                    and time.monotonic() > self._low_balance_until
-                    and not _same_words(speech.text, speech.asked)):
-                cancel.set()   # better to start over with the newest words
-                stop_watching.set()
-                return _STEERED
-            if speech is not None and speech.final:
-                show()
             if not ran and stale.is_set() and not stop_watching.is_set():
                 cancel.set()
                 return _STALE
@@ -990,7 +786,6 @@ class Agent:
                 break
             index, call, step = item
             if not ran:
-                show()
                 self._set_state("acting")
             entry = ran.setdefault(index, {"call": call, "steps": [], "lines": []})
             entry["steps"].append(step)
@@ -1094,10 +889,9 @@ class Agent:
             # While the user is typing or talking, hold still rather than
             # give up: if they cancel, carry on; if they send a message,
             # skip the rest.
-            while (self._held_back() and not self.manual_pause.is_set()
-                    and not self.stopped.is_set()):
-                time.sleep(0.02)
-            state["interrupted"] = self.interruption() or self._too_early(step, shot)
+            while self.holds and not self.manual_pause.is_set() and not self.stopped.is_set():
+                time.sleep(0.05)
+            state["interrupted"] = self.interruption()
 
         if state["interrupted"]:
             result = f"Not run: {state['interrupted']}. Look at the new screenshot before acting again."
@@ -1116,22 +910,6 @@ class Agent:
         self._acted_at = time.time()
         return f"{name}: {result}"
 
-    def _too_early(self, step, shot):
-        """While the user is still talking, keep a step that may be hard to
-        undo waiting until they've finished. Returns why it can't be done
-        after all, or None if it can."""
-        speech = self._live
-        if speech is None or not speech.talking or not is_risky(step, shot_label(shot)):
-            return None
-        while speech.talking and _same_words(speech.text, speech.asked):
-            why = self.interruption()
-            if why:
-                return why
-            time.sleep(0.01)
-        if speech.talking:
-            return "the user is still talking, and this step has to wait until they've finished"
-        return self.interruption()
-
     def _run_one(self, name, args, shot):
         if name == "wait":
             ms = max(0, min(int(args.get("ms", 0)), MAX_WAIT_MS))
@@ -1148,8 +926,6 @@ class Agent:
             if self._acting_off is not None:
                 self._acting_off.cancel()
             self.acting.set()
-        if "voice" in self.holds:
-            self.free_shift()   # or it would type capitals and Shift+click
         try:
             self.computer.should_stop = lambda: self.interruption() is not None  # long `type` stops partway
             return self.computer.run(name, args, shot)
@@ -1250,27 +1026,6 @@ class Agent:
         self._compacted_upto = 1 + len(head) + len(task)
 
 
-def _make_call(steps, **extra):
-    """An `actions` call as the model would have written it."""
-    return {"id": f"call_{uuid.uuid4().hex[:12]}", "type": "function", "function": {
-        "name": ACTIONS_TOOL, "arguments": json.dumps({"steps": steps, **extra})}}
-
-
-def _so_far(text):
-    return f"User, still talking: {text} {WAIT_REPLY}"
-
-
-def shot_label(shot):
-    """A function (x, y) -> name of the control at that point of the screenshot."""
-    def label_at(x, y):
-        try:
-            from . import uia
-            return uia.name_at(shot.to_screen(x, y))
-        except Exception:
-            return ""   # can't tell
-    return label_at
-
-
 def _without_old_screenshots(messages):
     """A copy of the list with all but the newest KEEP_SCREENSHOTS images
     replaced by a note."""
@@ -1336,7 +1091,7 @@ def _promises_action(text):
 def _same_words(a, b):
     """The same message, give or take capitals, spaces and punctuation between
     words. Marks inside a word or before it count: 3.5 isn't 35, -5 isn't 5."""
-    a, b = (re.sub(r"[.,!?;:]+(?=\s|$)", "", " ".join((text or "").split())).casefold().split()
+    a, b = (re.sub(r"[.,!?;:]+(?=\s|$)", "", " ".join(text.split())).casefold().split()
             for text in (a, b))
     return a == b
 
