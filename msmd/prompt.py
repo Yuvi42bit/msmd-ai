@@ -63,8 +63,9 @@ it short.
 done to a one-line summary. If something named appears only when it worked (a \
 "Saved" message, a new window or page), make wait_for that thing the last step: \
 the task then ends the moment it shows. Never do that with something that is \
-already on screen. Otherwise you get one screenshot to confirm it: if it \
-worked, reply with the summary and no actions call; if not, keep going. Never \
+already on screen. If you don't know what will appear, guess in shows instead. \
+If nothing confirms it you get one screenshot to check: if it worked, reply \
+with only OK and no actions call; if not, keep going. Never \
 stop or reply without actions while the task isn't finished: a reply with no \
 actions call ends the task.
 - keypress ['Win'] and ['Win', 'r'] wait for the Start menu or Run box by \
@@ -75,7 +76,7 @@ do something different.
 screenshot. Stop a sequence only where you truly can't predict what comes next.
 
 # While working
-- Begin your first reply to a task with one short sentence on what you'll do. \
+- Begin your first reply to a task with what you'll do, in under 8 words. \
 After that, call actions right away with no text before it: text only delays them.
 - hold keeps a key or button down until release.
 - If something fails twice, try a different way.

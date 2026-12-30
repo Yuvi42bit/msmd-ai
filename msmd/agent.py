@@ -36,9 +36,11 @@ REASONING_EFFORT = "none"     # none / minimal / low / medium / high: higher is 
                               # ~0.3 s later than "none" on every step.
 REASONING_SUMMARY = "auto"    # readable summary of the thinking for the pop-up (unused with "none")
 REQUEST_TIMEOUT = 90
-MAX_OUTPUT_TOKENS = 4000      # a step is ~200 tokens. Without a cap OpenRouter reserves the cost of
-                              # the model's 128k-token maximum (~$1.28 on the fast tier) for every
-                              # request in flight, and a few at once exhaust a small balance (402)
+MAX_OUTPUT_TOKENS = 1000      # a step is ~200 tokens. OpenRouter reserves the cost of this many for
+                              # every request in flight: with 4000 and a small balance, it refused
+                              # (402) a second request at the same time, which costs seconds
+MAX_LONG_TOKENS = 4000        # ...the limit after an answer didn't fit, e.g. a long text to type
+LONG_SECONDS = 120            # how long that higher limit stays
 STREAM_TOOLS = True           # run each step as soon as it has streamed in, while the model
                               # is still writing the rest (False: wait for the whole answer)
 
@@ -77,6 +79,10 @@ WARM_SECONDS = 30             # reopen the connection ahead of time if it's been
 SETTLE_TOLERANCE = 1.0        # average change per thumbnail pixel (0-255) that still counts as still
 VERIFY_DONE = True            # when the model sets done, look at one more screenshot before
                               # going idle, so a step that silently did nothing gets caught
+PROOF_SECONDS = 4             # how long to look out for what the model says will show up then
+PROOF_POLL = 0.05
+SLOW_APP_SECONDS = 0.4        # an app that takes longer than this to list its controls (a huge web
+SLOW_APP_PAUSE = 60           # page) isn't asked again for this long, so it isn't slowed down
 MAX_STEPS_PER_MESSAGE = 60    # pause and check in after this many model turns without a user message
 MAX_API_FAILURES = 3
 BALANCE_RETRIES = 4           # try again this often when OpenRouter says the balance is empty
@@ -90,6 +96,7 @@ REPEAT_PIXELS = 15            # clicks this close together count as the same act
 # One connection pool for every request, so each step reuses the open
 # connection to OpenRouter instead of opening a new secure connection first.
 _http = requests.Session()
+_long_until = 0.0             # until then, answers may be long (time.monotonic())
 _last_request = 0.0           # when the connection was last used (time.monotonic())
 
 
@@ -155,9 +162,11 @@ def call_openrouter(messages, on_delta=None, cancel=None, on_tool_update=None):
     (calls: index -> call so far), and once more with finished=True when the
     stream has ended, so tool calls can start running before the answer is
     complete. Setting the `cancel` Event makes it ignore the rest.
-    Returns {"content": str, "tool_calls": [...]}."""
-    global _last_request
+    Returns {"content": str, "tool_calls": [...]}, and "cut_off": True if it
+    didn't fit MAX_OUTPUT_TOKENS: the next answers may be longer."""
+    global _last_request, _long_until
     _last_request = time.monotonic()
+    long_allowed = _last_request < _long_until
     response = _http.post(
         OPENROUTER_URL + "/chat/completions",
         headers=auth_headers(),
@@ -166,7 +175,7 @@ def call_openrouter(messages, on_delta=None, cancel=None, on_tool_update=None):
             "messages": messages,
             "tools": TOOLS,
             "tool_choice": "auto",
-            "max_tokens": MAX_OUTPUT_TOKENS,
+            "max_tokens": MAX_LONG_TOKENS if long_allowed else MAX_OUTPUT_TOKENS,
             "reasoning": ({"effort": "none"} if REASONING_EFFORT == "none"
                           else {"effort": REASONING_EFFORT, "summary": REASONING_SUMMARY}),
             "provider": CHAT_PROVIDER,
@@ -179,6 +188,7 @@ def call_openrouter(messages, on_delta=None, cancel=None, on_tool_update=None):
         if response.status_code >= 400:
             raise OpenRouterError(response.status_code, response.text[:500])
         content = []
+        cut_off = False
         calls = {}  # index -> {"id", "type", "function": {"name", "arguments"}}
         lines = response.iter_lines()
         for raw in lines:
@@ -198,6 +208,7 @@ def call_openrouter(messages, on_delta=None, cancel=None, on_tool_update=None):
                     raise OpenRouterError(code, str(error.get("message", ""))[:500])
                 raise RuntimeError(str(error)[:500])
             for choice in event.get("choices", []):
+                cut_off = cut_off or choice.get("finish_reason") == "length"
                 delta = choice.get("delta") or {}
                 if delta.get("reasoning") and on_delta:
                     on_delta("reasoning", delta["reasoning"])
@@ -217,7 +228,11 @@ def call_openrouter(messages, on_delta=None, cancel=None, on_tool_update=None):
                     on_tool_update(calls, False)
         if on_tool_update:
             on_tool_update(calls, True)
-    return {"content": "".join(content), "tool_calls": [calls[i] for i in sorted(calls)]}
+    message = {"content": "".join(content), "tool_calls": [calls[i] for i in sorted(calls)]}
+    if cut_off:
+        _long_until = time.monotonic() + LONG_SECONDS
+        message["cut_off"] = not long_allowed   # asking again would help
+    return message
 
 
 def summarize_openrouter(history):
@@ -347,7 +362,11 @@ class Agent:
         self._repeat_note = ""              # told to the model on its next step
         self._check_note = ""               # asks the model to confirm the task is done
         self._nudged = False                # already told it to act instead of narrating
-        self._checking = False              # this turn is the look that confirms done
+        self._checking = ""                 # this turn is the look that confirms the task is
+                                            # done: the summary to show then
+        self._proof = None                  # looks for what shows that the task worked
+        self._before = {}                   # "names": what was on screen before this turn's steps
+        self._slow_app_until = 0.0          # don't look for proof until then
         self.state = "idle"                 # idle / thinking / acting / replanning / error
         self._listeners = []
 
@@ -436,7 +455,8 @@ class Agent:
                     self._compacted_upto = 1
                     self._summary_job = None
                     self._last_actions, self._repeats, self._repeat_note = None, 0, ""
-                    self._check_note, self._nudged, self._checking = "", False, False
+                    self._check_note, self._nudged, self._checking = "", False, ""
+                    self._drop_proof()
                     self._generation += 1
                     self.busy = False
                     self.release_held("the conversation was cleared")
@@ -466,7 +486,8 @@ class Agent:
             self.busy = True
             self.steps_since_user = 0
             self._last_actions, self._repeats = None, 0
-            self._nudged = self._checking = False
+            self._nudged, self._checking = False, ""
+            self._drop_proof()
         # Show "thinking" right away, not after the screenshot, so the pop-up
         # never says idle while a step is starting.
         self._set_state("thinking")
@@ -487,10 +508,17 @@ class Agent:
                 question = {"role": "user", "content": self._describe(new_texts, shot, notes)}
             self.messages.append(question)
             self.messages = _without_old_screenshots(self.messages)
+            self._note_names()
             message = self._ask_model(new_texts, shot, looks < MAX_FRESH_LOOKS, answer)
-            if message is not _STALE:
-                break
-            # The screen changed while the model was still thinking, so its
+            if message is _PROVEN:
+                self.messages.pop()
+                self._finish(self._checking)
+                return
+            if message is not _STALE and not (
+                    message and message is not _STEERED and message.get("cut_off")
+                    and not message.get("results")):
+                break   # (an answer that was cut off before it did anything is asked for again)
+            # Otherwise: the screen changed while the model was still thinking, so its
             # answer is about the past: show it the new screen instead.
             looks += 1
             self.messages.pop()
@@ -627,6 +655,12 @@ class Agent:
 
         text = (message.get("content") or "").strip()
         tool_calls = message.get("tool_calls") or []
+        self._drop_proof()
+        if self._checking and not tool_calls:
+            if re.fullmatch(r"\W*ok(ay)?\W*", text, re.I):
+                text = self._checking   # it worked: now show the summary
+                message = {**message, "content": text}
+            self.emit("turn")
         results = message.get("results")  # set when the calls already ran while streaming
         stored = {"role": "assistant", "content": message.get("content"), "tool_calls": tool_calls}
         if not tool_calls:
@@ -641,10 +675,7 @@ class Agent:
                                 "nothing happened. If the task isn't finished, call actions now.")
             return
         if not tool_calls:
-            self.busy = False
-            self.release_held("the task is done")
-            self._released_note = ""
-            self._set_state("idle")
+            self._go_idle()
             return
 
         self._set_state("acting")
@@ -652,31 +683,33 @@ class Agent:
         if results is None:
             state = self._run_tool_calls(tool_calls, shot)
             done = None if state["interrupted"] or state["failed"] else _call_done(tool_calls)
+            shows = _call_shows(tool_calls[-1])
         else:
             self.messages.extend(results)
-            done = message.get("done")
+            done, shows = message.get("done"), message.get("shows")
         self._check_repeats(tool_calls)
-        checking, self._checking = self._checking, False
+        checking, self._checking = self._checking, ""
         if (done and VERIFY_DONE and not checking and not _ends_confirmed(tool_calls)
                 and self.interruption() is None):
             # Every step "worked", but a key can land before a window opens or
             # a click can miss. Take one more look before going idle (unless
             # the last step already waited for the result to show up).
             self._check_note = (f" You said these steps finish the task (\"{shorten(done, 200)}\"). "
-                                "Check this screenshot. If the task really is done, reply with a "
-                                "one-line summary and no actions call. If not, carry on.")
-            self._checking = True
+                                "Check this screenshot. If the task really is done, reply with "
+                                "only OK and no actions call. If not, carry on.")
+            self._checking = done
+            before = self._before.get("names")
+            if shows and before is not None:
+                self._proof = _Proof(shows, before)
             done = None
         if done and self.interruption() is None:
             # The model said these steps finish the task and they all worked:
             # end now instead of spending another turn looking at the result.
-            self.messages.append({"role": "assistant", "content": done})
-            self.emit("done", text=done, tools=0)
-            self.busy = False
-            self.release_held("the task is done")
-            self._released_note = ""
-            self._set_state("idle")
+            self._finish(done)
             return
+        if message.get("cut_off"):
+            self._check_note += (" Your last answer was too long and was cut off after the steps you "
+                                 "see here. There's more room now: carry on from there.")
         self.steps_since_user += 1
         if self.steps_since_user >= MAX_STEPS_PER_MESSAGE:
             self.manual_pause.set()
@@ -687,6 +720,47 @@ class Agent:
         # only has to take the screenshot and send it.
         self._prepare_history()
         self._wait_for_screen(self._acted_at)
+        if self._proof and self._proof.found.is_set() and self.interruption() is None:
+            self._check_note = ""
+            self._drop_proof()
+            self._finish(self._checking)
+
+    def _finish(self, summary):
+        """The task is done: say so and wait for the user."""
+        self.messages.append({"role": "assistant", "content": summary})
+        self.emit("done", text=summary, tools=0)
+        self._go_idle()
+
+    def _go_idle(self):
+        self.busy = False
+        self._checking = ""
+        self.release_held("the task is done")
+        self._released_note = ""
+        self._set_state("idle")
+
+    def _note_names(self):
+        """While the model thinks, note what's on screen, so that later only
+        something new counts as proof that the task worked."""
+        self._before = noted = {}
+        if time.monotonic() < self._slow_app_until:
+            return
+
+        def work():
+            start = time.monotonic()
+            try:
+                from . import uia
+                noted["names"] = uia.names()
+            except Exception:
+                pass   # can't tell: the model has a look at the end instead
+            if time.monotonic() - start > SLOW_APP_SECONDS:
+                self._slow_app_until = time.monotonic() + SLOW_APP_PAUSE
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _drop_proof(self):
+        proof, self._proof = self._proof, None
+        if proof:
+            proof.stop.set()
 
     def _wait_for_screen(self, acted_at):
         """Wait until the screen has stopped changing after the actions (two
@@ -702,6 +776,8 @@ class Agent:
                 current = self.screen_signature()
             except Exception:
                 time.sleep(max(0.0, latest - time.time()))
+                return
+            if self._proof and self._proof.found.is_set():
                 return
             if (previous is not None and time.time() >= acted_at + SETTLE_MIN_SECONDS
                     and _same_screen(previous, current)):
@@ -751,10 +827,13 @@ class Agent:
         repeat it."""
         ran = {}                  # call index -> {"call", "steps", "lines"} for steps handed over
         state = {"interrupted": None, "failed": None}
-        self.emit("turn")
+        checking = bool(self._checking)   # then only show it if there's more to do
+        if not checking:
+            self.emit("turn")
         if answer is None:
             answer = _Answer(self, list(self.messages))
-        answer.go_live()
+        if not checking:
+            answer.go_live()
         result, pending, cancel = answer.result, answer.pending, answer.cancel
 
         stale, stop_watching = threading.Event(), answer.keep   # keep: don't ask again any more
@@ -763,6 +842,12 @@ class Agent:
             threading.Thread(target=self._watch, args=(shot, stale, stop_watching),
                              daemon=True).start()
         while True:
+            if (not ran and self._proof and self._proof.found.is_set()
+                    and self.interruption() is None):
+                cancel.set()
+                stop_watching.set()
+                self._drop_proof()
+                return _PROVEN
             if not ran and (self.stopped.is_set() or not self.inbox.empty()):
                 cancel.set()  # the rest is ignored
                 stop_watching.set()
@@ -786,6 +871,9 @@ class Agent:
                 break
             index, call, step = item
             if not ran:
+                if checking:
+                    self.emit("turn")
+                    answer.go_live()
                 self._set_state("acting")
             entry = ran.setdefault(index, {"call": call, "steps": [], "lines": []})
             entry["steps"].append(step)
@@ -798,12 +886,13 @@ class Agent:
                 self.notice(f"[the answer was cut off after some steps ran: {result['error']}]")
             # `done` only counts when the whole answer arrived and every step worked.
             complete = "error" not in result and not cancel.is_set()
-            calls, results, done = [], [], None
+            calls, results, done, shows = [], [], None, None
             for index in sorted(ran):
                 entry = ran[index]
                 call_id = entry["call"]["id"]
                 done = _call_text(entry["call"], "done") if complete else None
                 plan = _call_text(entry["call"], "next") if complete else None
+                shows = _call_shows(entry["call"]) if complete else None
                 # Store only the steps that were handed over, as valid JSON, even
                 # if the stream stopped partway through this call.
                 arguments = {"steps": entry["steps"], **({"done": done} if done else {}),
@@ -814,7 +903,7 @@ class Agent:
                                 "content": "\n".join(entry["lines"])})
             message = result.get("message") or {}
             return {"content": message.get("content"), "tool_calls": calls, "results": results,
-                    "done": done}
+                    "done": done, "shows": shows, "cut_off": message.get("cut_off")}
         if "error" in result:
             raise result["error"]
         return result["message"]
@@ -1072,6 +1161,45 @@ def _call_text(call, field):
     return text.strip() if isinstance(text, str) and text.strip() else None
 
 
+def _call_shows(call):
+    """The texts in an `actions` call's "shows" that can prove it worked."""
+    try:
+        args = json.loads(call.get("function", {}).get("arguments") or "{}")
+    except json.JSONDecodeError:
+        return []
+    shows = args.get("shows") if isinstance(args, dict) else None
+    if not isinstance(shows, list):
+        return []
+    steps = [step for step in _call_steps(call) or [] if isinstance(step, dict)]
+    clicked = {str(step.get("name", "")).strip().casefold() for step in steps}
+    typed = set(re.findall(r"\w+", " ".join(str(step.get("text", "")) for step in steps).casefold()))
+    # What it clicked was there before, and seeing what it typed proves nothing.
+    return [text.strip() for text in shows if isinstance(text, str) and len(text.strip()) > 1
+            and text.strip().casefold() not in clicked
+            and not set(re.findall(r"\w+", text.casefold())) <= typed][:3]
+
+
+class _Proof:
+    """Looks out for texts that show the task worked, beside everything else.
+    `found` is set as soon as one is on screen that wasn't there `before`."""
+
+    def __init__(self, texts, before):
+        self.found, self.stop = threading.Event(), threading.Event()
+        threading.Thread(target=self._work, args=(texts, before), daemon=True).start()
+
+    def _work(self, texts, before):
+        try:
+            from . import uia
+            end = time.monotonic() + PROOF_SECONDS
+            while time.monotonic() < end and not self.stop.is_set():
+                if uia.shows(texts, before):
+                    self.found.set()
+                    return
+                self.stop.wait(PROOF_POLL)
+        except Exception:
+            pass   # can't tell: the model has a look instead
+
+
 def _ends_confirmed(tool_calls):
     """True when the last step was a wait_for: the result was seen on screen."""
     steps = _call_steps(tool_calls[-1]) if tool_calls else None
@@ -1197,5 +1325,6 @@ def compact(messages, max_log_lines=None):
 
 
 _STEERED = object()  # _ask_model's answer when a new user message cut it short
+_PROVEN = object()   # ...and when what the model said would show up did: the task is done
 _STALE = object()    # ...and when it should be asked again: the screen changed before the
                      # answer's first step, or no answer came

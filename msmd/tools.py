@@ -207,6 +207,15 @@ TOOLS = [{
                     "summary for the user. If the last step is a wait_for, finding it confirms the "
                     "result and the task ends right away; otherwise you get one screenshot to "
                     "confirm it worked. It is ignored if any step fails."),
+            }, "shows": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": (
+                    "Always with done, unless the last step is a wait_for: 1 to 3 words the app "
+                    "itself will newly show if it worked, like ['saved', 'added'], ['sent'] or a "
+                    "new window's title. Not what you typed, and nothing that's on screen already. "
+                    "Seeing one ends the task right away. If none shows up nothing is lost, so "
+                    "guess."),
             }, "next": {
                 "type": "string",
                 "description": (

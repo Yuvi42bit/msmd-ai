@@ -286,6 +286,21 @@ def wait_for_field(point, timeout, should_stop=lambda: False):
         time.sleep(POLL_SECONDS)
 
 
+def names():
+    """The names of everything on screen in the app in front."""
+    return {el.name for el in windows() + elements()}
+
+
+def shows(texts, before):
+    """True if something new on screen (its name isn't in `before`) is called
+    one of `texts`, or has it in its name as whole words."""
+    for look in (windows, elements):
+        new = [el for el in look() if el.name not in before]
+        if any(best_match(new, text, loose=False) for text in texts):
+            return True
+    return False
+
+
 def kind_at(point):
     """Control type of whatever is on screen at `point`."""
     auto = _client()[0]
