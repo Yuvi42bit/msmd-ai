@@ -3,14 +3,16 @@
 Type an instruction and press Enter. The bot works on it and you can keep
 typing to steer it at any time.
 
-  Hold Shift   talk to the bot: hold Shift on its own, speak, release
+  Hold Shift   talk to the bot: hold Shift on its own, speak, release.
+               It starts while you're still talking; press any key to cancel
   Shift+P      pause / resume (anywhere; in this terminal, on an empty line)
   Esc          throw away the line you're typing
   /clear       forget the conversation and start fresh
   /quit        exit (or Ctrl+C)
 
-While you're typing or talking the bot holds still, so it can't click away
-from this window mid-sentence. When you finish, it reads your message.
+While you're typing the bot holds still, so it can't click away from this
+window mid-sentence. While you're talking it already does what's clear, but
+nothing that's hard to undo (sending, deleting, paying) until you let go.
 """
 
 import sys
@@ -216,7 +218,7 @@ def make_dictation(console, overlay=None):
             on_listening=on_listening,
             on_transcribing=lambda: set_voice("transcribing"),
             on_partial=set_voice_text or (lambda text: None),
-            on_draft=agent.draft,  # start on the answer; nothing happens until you let go of Shift
+            on_draft=agent.hear,   # start on it while you're still talking
             on_error=lambda e: console.log(f"[dictation error] {e}"),
             on_done=on_done,
         )
@@ -276,8 +278,8 @@ def main(args=None):
     overlay = start_overlay(agent) if SHOW_OVERLAY else None
     if overlay and not overlay.excluded_from_capture:
         agent.watch_screen = False  # it would see the pop-up move, not just the apps
-    start_hotkeys(on_pause=console.toggle_pause, dictation=make_dictation(console, overlay),
-                  terminal=terminal)
+    agent.free_shift = start_hotkeys(
+        on_pause=console.toggle_pause, dictation=make_dictation(console, overlay), terminal=terminal)
 
     print(f"Computer-use bot v{VERSION}, using {CHAT_MODEL}. Type an instruction and press Enter.")
     print("Hold Shift to talk, or type. Shift+P pauses/resumes. /help for more.\n")

@@ -26,7 +26,7 @@ Then type what you want it to do and press Enter, for example
 | Do this | What happens |
 | --- | --- |
 | Type in the terminal | Give the agent a prompt, or steer it while it works |
-| Hold Shift | Dictate your prompt: hold Shift, speak, then let go |
+| Hold Shift | Talk to MSMD: hold Shift, speak, then let go. It starts working while you're still talking, but waits until you let go before anything that's hard to undo, like sending or deleting. Press any key or click to cancel |
 | Shift+P | Pause or unpause the agent |
 | `/quit` or Ctrl+C | Close MSMD |
 
