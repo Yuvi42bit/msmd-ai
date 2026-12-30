@@ -11,6 +11,7 @@ available() is False and find() raises.
 
 import ctypes
 import ctypes.wintypes as wt
+import os
 import re
 import threading
 import time
@@ -148,6 +149,32 @@ def _cloaked(hwnd):
     except Exception:
         return False
     return bool(value.value)
+
+
+def where_visible(window):
+    """(its rectangle, [those of the windows on top of it]), or None if it's
+    closed, minimized or not the kind of window that can be found."""
+    above, found = [], []
+
+    @ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    def visit(hwnd, _):
+        rect, pid = wt.RECT(), wt.DWORD()
+        if not _user32.IsWindowVisible(hwnd) or _user32.IsIconic(hwnd):
+            return hwnd != window
+        _user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        box = (rect.left, rect.top, rect.right, rect.bottom)
+        if hwnd == window:
+            found.append(box)
+            return False
+        # Screenshots show what's behind MSMD's own pop-up and see-through windows.
+        _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        see_through = _user32.GetWindowLongW(hwnd, -20) & 0x20   # GWL_EXSTYLE, WS_EX_TRANSPARENT
+        if pid.value != os.getpid() and not see_through and not _cloaked(hwnd):
+            above.append(box)
+        return True
+
+    _user32.EnumWindows(visit, 0)   # z-order, topmost first
+    return (found[0], above) if found else None
 
 
 def windows():

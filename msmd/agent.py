@@ -25,8 +25,9 @@ import uuid
 import requests
 
 from .apikey import OpenRouterError
-from .config import CHAT_MODEL, CHAT_PROVIDER, OPENROUTER_URL, SUMMARY_MODEL, auth_headers
+from . import config   # its CHAT_MODEL and CHAT_PROVIDER can change while running (/model)
 from . import instant
+from .config import OPENROUTER_URL, SUMMARY_MODEL, auth_headers
 from .instant import front_window
 from .prompt import SYSTEM_PROMPT
 from .tools import ACTIONS_TOOL, MAX_WAIT_MS, TOOLS
@@ -34,6 +35,7 @@ from .tools import ACTIONS_TOOL, MAX_WAIT_MS, TOOLS
 REASONING_EFFORT = "none"     # none / minimal / low / medium / high: higher is slower but more
                               # careful. Even "minimal", which hardly thinks, starts answering
                               # ~0.3 s later than "none" on every step.
+OTHER_EFFORT = "minimal"      # the same for any other model
 REASONING_SUMMARY = "auto"    # readable summary of the thinking for the pop-up (unused with "none")
 REQUEST_TIMEOUT = 90
 MAX_OUTPUT_TOKENS = 1000      # a step is ~200 tokens. OpenRouter reserves the cost of this many for
@@ -70,8 +72,8 @@ WATCH_SCREEN = True           # keep an eye on the screen while the model answer
                               # before the first step ran, ask again with a new screenshot
 WATCH_POLL = 0.08             # how often to look while the model answers
 MAX_FRESH_LOOKS = 1           # ask again at most this often per step (each costs one more request)
-SLOW_SECONDS = 5              # no word from the model after this long (normally under 1 s): the
-                              # request is stuck, so send it again (counts as a fresh look)
+SLOW_SECONDS = 4              # no word from the model after this long (normally 1-3 s): ask a second
+                              # time and use whichever answer starts first
 READ_OUT_SECONDS = 4          # keep reading an answer that isn't needed any more for at most this long
 LONG_REPLY_CHARS = 200        # a reply longer than this is a chat answer, not the lead-in to actions
 KEYS_LAND_SECONDS = 0.05      # after the bot pressed keys, how long keys in the terminal are its own
@@ -98,6 +100,12 @@ REPEAT_PIXELS = 15            # clicks this close together count as the same act
 _http = requests.Session()
 _long_until = 0.0             # until then, answers may be long (time.monotonic())
 _last_request = 0.0           # when the connection was last used (time.monotonic())
+
+
+def reasoning_effort():
+    """REASONING_EFFORT for the standard model. One chosen with /model may not
+    be able to answer without thinking."""
+    return REASONING_EFFORT if config.CHAT_MODEL == config.DEFAULT_MODEL else OTHER_EFFORT
 
 
 def warm_connection(force=False):
@@ -166,19 +174,21 @@ def call_openrouter(messages, on_delta=None, cancel=None, on_tool_update=None):
     didn't fit MAX_OUTPUT_TOKENS: the next answers may be longer."""
     global _last_request, _long_until
     _last_request = time.monotonic()
-    long_allowed = _last_request < _long_until
+    effort = reasoning_effort()
+    # (What a model thinks counts as output too.)
+    long_allowed = _last_request < _long_until or effort != "none"
     response = _http.post(
         OPENROUTER_URL + "/chat/completions",
         headers=auth_headers(),
         json={
-            "model": CHAT_MODEL,
+            "model": config.CHAT_MODEL,
             "messages": messages,
             "tools": TOOLS,
             "tool_choice": "auto",
             "max_tokens": MAX_LONG_TOKENS if long_allowed else MAX_OUTPUT_TOKENS,
-            "reasoning": ({"effort": "none"} if REASONING_EFFORT == "none"
-                          else {"effort": REASONING_EFFORT, "summary": REASONING_SUMMARY}),
-            "provider": CHAT_PROVIDER,
+            "reasoning": ({"effort": "none"} if effort == "none"
+                          else {"effort": effort, "summary": REASONING_SUMMARY}),
+            "provider": config.CHAT_PROVIDER,
             "stream": True,
         },
         timeout=REQUEST_TIMEOUT,
@@ -261,7 +271,7 @@ class _Answer:
     it's made. Until go_live() nothing it says is shown (steps never run by
     themselves: they wait in `pending` for the agent)."""
 
-    def __init__(self, agent, messages):
+    def __init__(self, agent, messages, keep=None):
         self.agent = agent
         self.messages = messages
         self.result = {}                  # "message" or "error" once it's over
@@ -269,9 +279,9 @@ class _Answer:
         self.pending = queue.Queue()      # (call index, call, step) for steps that have streamed
                                           # in, then None when the answer is over
         self.heard = threading.Event()    # the answer has started
-        if REASONING_EFFORT not in ("none", "minimal"):
+        if reasoning_effort() != "none":
             self.heard.set()              # it may think for a while before it says anything
-        self.keep = threading.Event()     # too late to throw it away and ask again
+        self.keep = keep or threading.Event()   # too late to throw it away and ask again
         self.asked_at = time.monotonic()
         self._progress = {}               # call index -> where parse_steps carries on
         self._said = 0
@@ -816,8 +826,8 @@ class Agent:
         """Call the model in a helper thread so a new user message (or quitting)
         doesn't have to wait for a slow answer. `answer` is a request that's
         already running (a draft), if there is one. Returns _STEERED if abandoned,
-        or, with `watch`, _STALE if the screen changed before a step ran or
-        the model isn't answering.
+        or, with `watch`, _STALE if the screen changed before a step ran. If
+        the model is slow to start, it's asked twice and the first to start wins.
 
         With STREAM_TOOLS, each step of an `actions` call runs here as soon as
         it has streamed in, while the model is still writing the next one. The
@@ -841,30 +851,52 @@ class Agent:
                 and getattr(shot, "signature", None)):
             threading.Thread(target=self._watch, args=(shot, stale, stop_watching),
                              daemon=True).start()
+        second, asked_twice = None, False   # the same request again, if the first is slow
+
+        def drop():
+            cancel.set()          # the rest is ignored
+            if second:
+                second.cancel.set()
+
+        def use_second():
+            nonlocal answer, second, result, pending, cancel
+            cancel.set()
+            answer, second = second, None
+            result, pending, cancel = answer.result, answer.pending, answer.cancel
+            if not checking:
+                answer.go_live()
+
         while True:
             if (not ran and self._proof and self._proof.found.is_set()
                     and self.interruption() is None):
-                cancel.set()
+                drop()
                 stop_watching.set()
                 self._drop_proof()
                 return _PROVEN
             if not ran and (self.stopped.is_set() or not self.inbox.empty()):
-                cancel.set()  # the rest is ignored
+                drop()
                 stop_watching.set()
                 return _STEERED
             if not ran and stale.is_set() and not stop_watching.is_set():
-                cancel.set()
+                drop()
                 return _STALE
-            if (watch and not answer.heard.is_set()
+            if second and answer.heard.is_set():
+                second.cancel.set()
+                second = None
+            elif second and second.heard.is_set():
+                use_second()
+            elif (not asked_twice and not answer.heard.is_set()
                     and time.monotonic() - answer.asked_at > SLOW_SECONDS):
-                cancel.set()
-                stop_watching.set()
-                return _STALE
+                asked_twice = True
+                second = _Answer(self, list(self.messages), keep=stop_watching)
             if cancel.is_set() and pending.empty():
                 break         # stopped after an interruption or failure: don't wait for the stream
             try:
                 item = pending.get(timeout=0.02)
             except queue.Empty:
+                continue
+            if item is None and second and "error" in result and "error" not in second.result:
+                use_second()          # the first one failed: wait for the other
                 continue
             stop_watching.set()   # from here on the bot changes the screen itself
             if item is None:
@@ -880,6 +912,8 @@ class Agent:
             entry["lines"].append(f"{len(entry['steps'])}. {self._run_step(step, shot, state)}")
             if state["interrupted"] or state["failed"]:
                 cancel.set()  # the rest of this answer would go wrong: stop reading it
+        if second:
+            second.cancel.set()
 
         if ran:
             if "error" in result:

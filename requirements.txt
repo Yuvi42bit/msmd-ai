@@ -6,3 +6,4 @@ python-dotenv
 sounddevice
 numpy
 comtypes
+textual>=8,<9

@@ -1,5 +1,6 @@
 """Settings shared by the whole bot."""
 
+import json
 import os
 
 from . import __version__
@@ -8,12 +9,13 @@ VERSION = f"{__version__} (MVP)"
 
 from dotenv import load_dotenv
 
-CHAT_MODEL = "openai/gpt-6.1-terra"
-# Which OpenRouter endpoint serves CHAT_MODEL. "openai/flex" is terra's
-# cheapest tier (half the standard price) but the slowest; "openai/fast" is
-# about twice as fast per step at twice the standard price. If the chosen one
-# is down, OpenRouter falls back to the other endpoints.
-CHAT_PROVIDER = {"order": ["openai/fast"]}
+# The model MSMD uses unless you chose another with `msmd model`.
+DEFAULT_MODEL = "openai/gpt-6.1-terra"
+# Which OpenRouter endpoint serves it. "openai/flex" is terra's
+# cheapest tier (half the standard price) but can be slower at busy times;
+# "openai/fast" is four times flex's price. If the chosen one is down,
+# OpenRouter falls back to the other endpoints.
+DEFAULT_PROVIDER = {"order": ["openai/flex"]}
 WHISPER_MODEL = "openai/whisper-large-v3-turbo"
 SUMMARY_MODEL = "mistralai/mistral-nemo"  # writes the short summary of old steps
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
@@ -30,6 +32,39 @@ def key_file():
     Windows). It's outside the install, so updating MSMD keeps it."""
     base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".config")
     return os.path.join(base, "MSMD", "API-key.txt")
+
+
+def model_file():
+    """Path of model.json, where `msmd model` saves your choice."""
+    return os.path.join(os.path.dirname(key_file()), "model.json")
+
+
+def save_model_choice(model, provider):
+    """Save the choice and use it from the next request on. Returns the path."""
+    global CHAT_MODEL, CHAT_PROVIDER
+    path = model_file()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"model": model, "provider": provider}, f, indent=2)
+    CHAT_MODEL, CHAT_PROVIDER = model, provider
+    return path
+
+
+def load_model_choice():
+    """(model, provider) from model.json, or the defaults if there's no
+    (readable) choice saved. provider {} lets OpenRouter pick."""
+    try:
+        with open(model_file(), encoding="utf-8") as f:
+            saved = json.load(f)
+        model, provider = saved["model"], saved["provider"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return DEFAULT_MODEL, DEFAULT_PROVIDER
+    if not (isinstance(model, str) and model and isinstance(provider, dict)):
+        return DEFAULT_MODEL, DEFAULT_PROVIDER
+    return model, provider
+
+
+CHAT_MODEL, CHAT_PROVIDER = load_model_choice()
 
 
 _key_file_seen = {"mtime": None, "checked": False}

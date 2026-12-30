@@ -93,7 +93,30 @@ def _to_image(shot):
     return Image.frombuffer("RGB", shot.size, shot.bgra, "raw", "BGRX", 0, 1)
 
 
-def _signature(shot):
+def own_window():
+    """Where MSMD's own window shows, as uia.where_visible() gives it, or None.
+    main.py replaces this with the real one."""
+    return None
+
+
+def _without(blocks, spot, left, top, block_width, block_height):
+    """Blank the blocks where a window shows. `spot` is from own_window()."""
+    rows, cols = blocks.shape
+    x = left + (np.arange(cols) + 0.5) * block_width    # the middle of each block, on the desktop
+    y = top + (np.arange(rows) + 0.5) * block_height
+
+    def inside(box, margin=0):
+        x1, y1, x2, y2 = box
+        return np.outer((y > y1 - margin) & (y < y2 + margin), (x > x1 - margin) & (x < x2 + margin))
+
+    window, above = spot
+    shows = inside(window, max(block_width, block_height) / 2)   # also the blocks at its edge
+    for box in above:
+        shows &= ~inside(box)
+    blocks[shows] = 0
+
+
+def _signature(shot, left=0, top=0, spot=None):
     """See screen_signature()."""
     width, height = shot.size
     pixels = np.frombuffer(shot.bgra, np.uint8).reshape(height, width, 4)
@@ -104,6 +127,8 @@ def _signature(shot):
         return green.astype(np.uint8).tobytes()
     green = green[:rows * SIGNATURE_SIZE[1], :cols * SIGNATURE_SIZE[0]]
     blocks = green.reshape(SIGNATURE_SIZE[1], rows, SIGNATURE_SIZE[0], cols).mean(axis=(1, 3))
+    if spot:
+        _without(blocks, spot, left, top, cols * 4, rows * 4)
     return blocks.astype(np.uint8).tobytes()
 
 
@@ -112,6 +137,7 @@ def capture():
     mouse cursor drawn in."""
     with mss.mss() as sct:
         monitor = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
+        spot = own_window()
         shot = sct.grab(monitor)
         mouse = cursor_position()
     image = _to_image(shot)
@@ -137,7 +163,7 @@ def capture():
         jpeg=buf.getvalue(), width=width, height=height,
         left=monitor["left"], top=monitor["top"],
         screen_width=shot.size[0], screen_height=shot.size[1], cursor=cursor,
-        signature=_signature(shot),
+        signature=_signature(shot, monitor["left"], monitor["top"], spot),
     )
 
 
@@ -146,7 +172,9 @@ SIGNATURE_SIZE = (64, 36)  # a tiny thumbnail is enough to see whether the scree
 
 def screen_signature():
     """A tiny grayscale thumbnail of the main monitor (bytes), cheap to take
-    every few milliseconds. Two that match mean the screen has settled."""
+    every few milliseconds. Two that match mean the screen has settled.
+    MSMD's own window is left out, as its monkey and chat are always moving."""
     with mss.mss() as sct:
         monitor = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
-        return _signature(sct.grab(monitor))
+        spot = own_window()
+        return _signature(sct.grab(monitor), monitor["left"], monitor["top"], spot)
