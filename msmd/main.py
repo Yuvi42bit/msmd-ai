@@ -215,7 +215,8 @@ def make_dictation(console, overlay=None):
             on_press=lambda: agent.hold("voice"),  # hold still while Shift is down
             on_listening=on_listening,
             on_transcribing=lambda: set_voice("transcribing"),
-            on_partial=set_voice_text,
+            on_partial=set_voice_text or (lambda text: None),
+            on_draft=agent.draft,  # start on the answer; nothing happens until you let go of Shift
             on_error=lambda e: console.log(f"[dictation error] {e}"),
             on_done=on_done,
         )
@@ -256,7 +257,7 @@ def main(args=None):
     if sys.platform != "win32":
         sys.exit("This bot runs on Windows.")
 
-    from .agent import Agent
+    from .agent import Agent, warm_connection
     from .apikey import ensure_api_key
     from .hotkeys import start_hotkeys
     from .screen import capture, make_dpi_aware, screen_signature
@@ -267,11 +268,13 @@ def main(args=None):
     import ctypes
     terminal = ctypes.windll.user32.GetForegroundWindow()  # the window you started MSMD from
 
-    agent = Agent(Computer(), capture, screen_signature=screen_signature)
+    agent = Agent(Computer(), capture, screen_signature=screen_signature, warm_up=warm_connection)
     console = Console(agent)
     threading.Thread(target=agent.run, daemon=True).start()
 
     overlay = start_overlay(agent) if SHOW_OVERLAY else None
+    if overlay and not overlay.excluded_from_capture:
+        agent.watch_screen = False  # it would see the pop-up move, not just the apps
     start_hotkeys(on_pause=console.toggle_pause, dictation=make_dictation(console, overlay),
                   terminal=terminal)
 
@@ -284,6 +287,7 @@ def main(args=None):
     finally:
         agent.stop()
         agent.release_held("the bot is closing")  # don't leave a key stuck down
+        agent.computer.finish_paste()  # or your clipboard text swapped out
         print("\nBye.")
 
 

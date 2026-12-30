@@ -28,9 +28,9 @@ from .config import CHAT_MODEL, CHAT_PROVIDER, OPENROUTER_URL, SUMMARY_MODEL, au
 from .prompt import SYSTEM_PROMPT
 from .tools import ACTIONS_TOOL, MAX_WAIT_MS, TOOLS
 
-REASONING_EFFORT = "minimal"  # none / minimal / low / medium / high: higher is slower but more
-                              # careful. Terra thinks for only ~15 tokens per step even on
-                              # "medium", so "minimal" costs almost no time.
+REASONING_EFFORT = "none"     # none / minimal / low / medium / high: higher is slower but more
+                              # careful. Even "minimal", which hardly thinks, starts answering
+                              # ~0.3 s later than "none" on every step.
 REASONING_SUMMARY = "auto"    # readable summary of the thinking for the pop-up (unused with "none")
 REQUEST_TIMEOUT = 90
 MAX_OUTPUT_TOKENS = 4000      # a step is ~200 tokens. Without a cap OpenRouter reserves the cost of
@@ -58,19 +58,52 @@ SUMMARY_MARK = "(Summary of earlier requests, all handled before the latest one)
 MAX_TASK_LOG_LINES = 60       # the current task's shortened log keeps this many newest lines
 SETTLE_SECONDS = 0.5          # after actions, wait at most this long for the screen to stop
                               # changing before the next screenshot
-SETTLE_MIN_SECONDS = 0.15     # ...and at least this long, so a slow app has a moment to react
-SETTLE_POLL = 0.05            # how often to look while waiting
+SETTLE_MIN_SECONDS = 0.08     # ...and at least this long. Short on purpose: if a slow app reacts
+                              # later, WATCH_SCREEN notices
+SETTLE_POLL = 0.03            # how often to look while waiting
+WATCH_SCREEN = True           # keep an eye on the screen while the model answers. If it changed
+                              # before the first step ran, ask again with a new screenshot
+WATCH_POLL = 0.08             # how often to look while the model answers
+MAX_FRESH_LOOKS = 1           # ask again at most this often per step (each costs one more request)
+SLOW_SECONDS = 5              # no word from the model after this long (normally under 1 s): the
+                              # request is stuck, so send it again (counts as a fresh look)
+READ_OUT_SECONDS = 4          # keep reading an answer that isn't needed any more for at most this long
+LONG_REPLY_CHARS = 200        # a reply longer than this is a chat answer, not the lead-in to actions
+KEYS_LAND_SECONDS = 0.05      # after the bot pressed keys, how long keys in the terminal are its own
+WARM_SECONDS = 30             # reopen the connection ahead of time if it's been idle this long
 SETTLE_TOLERANCE = 1.0        # average change per thumbnail pixel (0-255) that still counts as still
 VERIFY_DONE = True            # when the model sets done, look at one more screenshot before
                               # going idle, so a step that silently did nothing gets caught
 MAX_STEPS_PER_MESSAGE = 60    # pause and check in after this many model turns without a user message
 MAX_API_FAILURES = 3
+BALANCE_RETRIES = 4           # try again this often when OpenRouter says the balance is empty
+DRAFT_WHILE_TALKING = True    # start on the answer while you're still talking; nothing is done
+                              # until you let go of Shift, and only if the words didn't change
+DRAFT_MAX_SECONDS = 30        # a draft older than this isn't used
 REPEAT_LIMIT = 3              # warn the model after this many turns in a row with the same actions
 REPEAT_PIXELS = 15            # clicks this close together count as the same action
 
 # One connection pool for every request, so each step reuses the open
 # connection to OpenRouter instead of opening a new secure connection first.
 _http = requests.Session()
+_last_request = 0.0           # when the connection was last used (time.monotonic())
+
+
+def warm_connection(force=False):
+    """Open the secure connection to OpenRouter in the background, so the next
+    request doesn't have to. Cheap and free to call often."""
+    global _last_request
+    if not force and time.monotonic() - _last_request < WARM_SECONDS:
+        return
+    _last_request = time.monotonic()
+
+    def work():
+        try:
+            _http.get(OPENROUTER_URL + "/key", headers=auth_headers(), timeout=10)
+        except Exception:
+            pass   # the real request will report it
+
+    threading.Thread(target=work, daemon=True).start()
 
 
 _json = json.JSONDecoder()
@@ -100,14 +133,27 @@ def parse_steps(arguments, pos=None):
         pos = end
 
 
+def _read_out(lines):
+    """Read the rest of an answer nobody needs any more. Hanging up on it is
+    worse: OpenRouter then holds back the most it could have cost for several
+    seconds, which makes a small balance look empty (402), and the next
+    request needs a new connection. Answers are short, so this is quick."""
+    end = time.monotonic() + READ_OUT_SECONDS
+    for _ in lines:
+        if time.monotonic() > end:
+            return
+
+
 def call_openrouter(messages, on_delta=None, cancel=None, on_tool_update=None):
     """Stream one answer from the model. on_delta(kind, text) gets each piece
     of thinking ("reasoning") and reply ("text") as it arrives.
     on_tool_update(calls, finished) is called whenever a tool call grows
     (calls: index -> call so far), and once more with finished=True when the
     stream has ended, so tool calls can start running before the answer is
-    complete. Setting the `cancel` Event stops reading.
+    complete. Setting the `cancel` Event makes it ignore the rest.
     Returns {"content": str, "tool_calls": [...]}."""
+    global _last_request
+    _last_request = time.monotonic()
     response = _http.post(
         OPENROUTER_URL + "/chat/completions",
         headers=auth_headers(),
@@ -130,8 +176,10 @@ def call_openrouter(messages, on_delta=None, cancel=None, on_tool_update=None):
             raise OpenRouterError(response.status_code, response.text[:500])
         content = []
         calls = {}  # index -> {"id", "type", "function": {"name", "arguments"}}
-        for raw in response.iter_lines():
+        lines = response.iter_lines()
+        for raw in lines:
             if cancel is not None and cancel.is_set():
+                _read_out(lines)
                 return {"content": "".join(content), "tool_calls": [calls[i] for i in sorted(calls)]}
             line = raw.decode("utf-8", errors="replace")
             if not line.startswith("data: "):
@@ -189,14 +237,85 @@ def summarize_openrouter(history):
     return text
 
 
+class _Answer:
+    """One request to the model, streaming in the background from the moment
+    it's made. Until go_live() nothing it says is shown (steps never run by
+    themselves: they wait in `pending` for the agent)."""
+
+    def __init__(self, agent, messages):
+        self.agent = agent
+        self.messages = messages
+        self.result = {}                  # "message" or "error" once it's over
+        self.cancel = threading.Event()
+        self.pending = queue.Queue()      # (call index, call, step) for steps that have streamed
+                                          # in, then None when the answer is over
+        self.heard = threading.Event()    # the answer has started
+        if REASONING_EFFORT not in ("none", "minimal"):
+            self.heard.set()              # it may think for a while before it says anything
+        self.keep = threading.Event()     # too late to throw it away and ask again
+        self.asked_at = time.monotonic()
+        self._progress = {}               # call index -> where parse_steps carries on
+        self._said = 0
+        self._unshown = []                # what it said before go_live(); None afterwards
+        self._lock = threading.Lock()
+        threading.Thread(target=self._work, daemon=True).start()
+
+    def go_live(self):
+        """Show what it has said so far, and everything from now on."""
+        with self._lock:
+            unshown, self._unshown = self._unshown or [], None
+            for kind, text in unshown:
+                self.agent.emit(kind, text=text)
+
+    def _on_delta(self, kind, text):
+        self.heard.set()
+        if self.cancel.is_set():
+            return
+        with self._lock:
+            if self._unshown is not None:
+                self._unshown.append((kind, text))
+            else:
+                self.agent.emit(kind, text=text)
+        if kind == "text":
+            self._said += len(text)
+            if self._said > LONG_REPLY_CHARS:
+                self.keep.set()   # it's chatting: don't start the reply over
+
+    def _on_tool_update(self, calls, finished):
+        self.heard.set()
+        if self.cancel.is_set():
+            return
+        for index in sorted(calls):   # queue every step that has fully arrived
+            call = calls[index]
+            if not call["id"] or call["function"]["name"] != ACTIONS_TOOL:
+                continue
+            steps, self._progress[index] = parse_steps(call["function"]["arguments"],
+                                                       self._progress.get(index))
+            for step in steps:
+                self.pending.put((index, call, step))
+
+    def _work(self):
+        extra = {"on_tool_update": self._on_tool_update} if STREAM_TOOLS else {}
+        try:
+            self.result["message"] = self.agent.call_model(
+                self.messages, on_delta=self._on_delta, cancel=self.cancel, **extra)
+        except Exception as e:
+            self.result["error"] = e
+        self.pending.put(None)
+
+
 class Agent:
     def __init__(self, computer, capture, call_model=call_openrouter,
-                 summarize=summarize_openrouter, screen_signature=None):
+                 summarize=summarize_openrouter, screen_signature=None, warm_up=None):
         self.computer = computer
         self.capture = capture
         # screen_signature() -> bytes, a tiny thumbnail used to see when the
         # screen has settled after actions. None: always wait SETTLE_SECONDS.
         self.screen_signature = screen_signature
+        # Whether to look for changes while the model answers. main.py turns it
+        # off when the pop-up shows in screenshots: that changes all the time.
+        self.watch_screen = WATCH_SCREEN
+        self.warm_up = warm_up or (lambda **k: None)   # see warm_connection()
         self.call_model = call_model
         self.summarize = summarize
 
@@ -206,6 +325,10 @@ class Agent:
         self.stopped = threading.Event()
         self.acting = threading.Event()     # set while the bot is pressing keys (type / keypress)
         self._clear_requested = threading.Event()
+        self._draft = None                  # see draft()
+        self._draft_lock = threading.Lock()
+        self._acting_off = None             # timer that clears `acting` once the keys have landed
+        self._acted_at = 0.0                # when the last step finished
         self._released_note = ""            # told to the model on its next step
 
         self.messages = [{"role": "system", "content": SYSTEM_PROMPT}]
@@ -252,12 +375,16 @@ class Agent:
 
     def stop(self):
         self.stopped.set()
+        self.drop_draft()
 
     def hold(self, reason):
         """The user is typing or talking: hold still until release(reason)."""
         self.holds.add(reason)
+        self.warm_up()   # a message is coming: have the connection ready
 
     def release(self, reason):
+        if reason == "voice" and self.inbox.empty():
+            self.drop_draft()   # nothing was sent after all
         self.holds.discard(reason)
 
     @property
@@ -289,6 +416,7 @@ class Agent:
 
     # --- the loop ---
     def run(self):
+        self.warm_up()
         try:
             self._run()
         finally:
@@ -311,7 +439,7 @@ class Agent:
                 if self.paused and self.held():
                     self.release_held("the user took over")
                 if self.paused or (not self.busy and self.inbox.empty()):
-                    time.sleep(0.05)
+                    time.sleep(0.01)
                     continue
                 self.step()
             except Exception as e:  # never let the thread die
@@ -338,7 +466,89 @@ class Agent:
         self._set_state("thinking")
         self._prepare_history()
 
-        shot = self.capture()
+        notes = self._released_note + self._repeat_note + self._check_note
+        self._released_note = self._repeat_note = self._check_note = ""
+        looks = 0
+        draft = self._take_draft(new_texts, notes)
+        while True:
+            if draft:
+                shot, question, answer = draft["shot"], draft["question"], draft["answer"]
+                draft = None
+            else:
+                shot, answer = self.capture(), None
+                question = {"role": "user", "content": self._describe(new_texts, shot, notes)}
+            self.messages.append(question)
+            self.messages = _without_old_screenshots(self.messages)
+            message = self._ask_model(new_texts, shot, looks < MAX_FRESH_LOOKS, answer)
+            if message is not _STALE:
+                break
+            # The screen changed while the model was still thinking, so its
+            # answer is about the past: show it the new screen instead.
+            looks += 1
+            self.messages.pop()
+        self._handle_answer(message, new_texts, shot)
+
+    # --- drafts: working on the answer while the user is still talking ---
+    def draft(self, text):
+        """The user is dictating and has said `text` so far: start on the
+        answer now, without doing or showing anything. If that turns out to be
+        the whole message, step() carries on from here; if not, it's dropped.
+        Called from the dictation thread, while hold("voice") keeps the agent
+        thread still."""
+        if (not DRAFT_WHILE_TALKING or self.busy or self.manual_pause.is_set()
+                or "voice" not in self.holds or not self.inbox.empty()
+                or self._clear_requested.is_set()):
+            return   # mid-task, the answer would depend on steps that aren't finished
+        if self._draft and _same_words(self._draft["text"], text):
+            return
+        notes = self._released_note + self._repeat_note + self._check_note
+        try:
+            shot = self.capture()
+        except Exception:
+            return   # step() will try again, and report it
+        question = {"role": "user", "content": self._describe([text], shot, notes)}
+        answer = _Answer(self, _without_old_screenshots(self.messages + [question]))
+        with self._draft_lock:
+            old, self._draft = self._draft, {
+                "text": text, "notes": notes, "shot": shot, "question": question,
+                "answer": answer, "generation": self._generation}
+            if "voice" not in self.holds:   # it ended while we were getting ready
+                old, self._draft = self._draft, None
+        if old:
+            old["answer"].cancel.set()
+
+    def _pop_draft(self):
+        with self._draft_lock:
+            draft, self._draft = self._draft, None
+        return draft
+
+    def drop_draft(self):
+        draft = self._pop_draft()
+        if draft:
+            draft["answer"].cancel.set()
+
+    def _take_draft(self, new_texts, notes):
+        """The draft, if it answers exactly this message about this screen."""
+        draft = self._pop_draft()
+        if draft is None:
+            return None
+        fits = (len(new_texts) == 1 and _same_words(draft["text"], new_texts[0])
+                and draft["notes"] == notes and draft["generation"] == self._generation
+                and "error" not in draft["answer"].result
+                and time.monotonic() - draft["answer"].asked_at < DRAFT_MAX_SECONDS)
+        if fits and self.screen_signature is not None and getattr(draft["shot"], "signature", None):
+            try:
+                fits = _same_screen(draft["shot"].signature, self.screen_signature())
+            except Exception:
+                fits = False
+        if not fits:
+            draft["answer"].cancel.set()
+            return None
+        return draft
+
+    def _describe(self, new_texts, shot, notes):
+        """The user message for one step: what they said, facts about the
+        screen, and the screenshot."""
         content = [{"type": "text", "text": "User: " + t} for t in new_texts]
         info = f"Current screenshot: {shot.width}x{shot.height} pixels."
         if shot.cursor:
@@ -348,17 +558,15 @@ class Agent:
         held = self.held()
         if held:
             info += f" You are holding: {', '.join(held)}."
-        info += self._released_note + self._repeat_note + self._check_note
-        self._released_note = self._repeat_note = self._check_note = ""
+        info += notes
         content.append({"type": "text", "text": info})
         content.append({
             "type": "image_url",
             "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(shot.jpeg).decode()},
         })
-        self.messages.append({"role": "user", "content": content})
-        self._drop_old_screenshots()
+        return content
 
-        message = self._ask_model(new_texts, shot)
+    def _handle_answer(self, message, new_texts, shot):
         if message is None:
             self._set_state("error")
             return
@@ -403,9 +611,11 @@ class Agent:
             done = message.get("done")
         self._check_repeats(tool_calls)
         checking, self._checking = self._checking, False
-        if done and VERIFY_DONE and not checking and self.interruption() is None:
+        if (done and VERIFY_DONE and not checking and not _ends_confirmed(tool_calls)
+                and self.interruption() is None):
             # Every step "worked", but a key can land before a window opens or
-            # a click can miss. Take one more look before going idle.
+            # a click can miss. Take one more look before going idle (unless
+            # the last step already waited for the result to show up).
             self._check_note = (f" You said these steps finish the task (\"{shorten(done, 200)}\"). "
                                 "Check this screenshot. If the task really is done, reply with a "
                                 "one-line summary and no actions call. If not, carry on.")
@@ -421,7 +631,6 @@ class Agent:
             self._released_note = ""
             self._set_state("idle")
             return
-        acted_at = time.time()
         self.steps_since_user += 1
         if self.steps_since_user >= MAX_STEPS_PER_MESSAGE:
             self.manual_pause.set()
@@ -431,7 +640,7 @@ class Agent:
         # While the screen settles, get the history ready, so the next step
         # only has to take the screenshot and send it.
         self._prepare_history()
-        self._wait_for_screen(acted_at)
+        self._wait_for_screen(self._acted_at)
 
     def _wait_for_screen(self, acted_at):
         """Wait until the screen has stopped changing after the actions (two
@@ -454,6 +663,26 @@ class Agent:
             previous = current
             time.sleep(SETTLE_POLL)
 
+    def _watch(self, shot, stale, stop):
+        """Runs beside the model call: sets `stale` once the screen looks
+        different from `shot` and has stopped changing. A screen that never
+        stops (a video, a game) doesn't count: asking again wouldn't help."""
+        previous = None
+        while not stop.wait(WATCH_POLL if previous is None else SETTLE_POLL):
+            try:
+                current = self.screen_signature()
+            except Exception:
+                return
+            if _same_screen(shot.signature, current):
+                previous = None
+                continue
+            if previous is None:
+                self.warm_up(force=True)   # the first answer still uses the open connection
+            elif _same_screen(previous, current):
+                stale.set()
+                return
+            previous = current
+
     def _prepare_history(self):
         """Work for the next request that doesn't need the new screenshot: put
         in a finished summary of old steps and start the next one if due. The
@@ -461,9 +690,12 @@ class Agent:
         self._apply_summary()
         self._start_summary()
 
-    def _call_interruptibly(self, shot):
+    def _call_interruptibly(self, shot, watch=False, answer=None):
         """Call the model in a helper thread so a new user message (or quitting)
-        doesn't have to wait for a slow answer. Returns _STEERED if abandoned.
+        doesn't have to wait for a slow answer. `answer` is a request that's
+        already running (a draft), if there is one. Returns _STEERED if abandoned,
+        or, with `watch`, _STALE if the screen changed before a step ran or
+        the model isn't answering.
 
         With STREAM_TOOLS, each step of an `actions` call runs here as soon as
         it has streamed in, while the model is still writing the next one. The
@@ -471,51 +703,42 @@ class Agent:
         "tool_calls" hold only the steps that were handed over. Once a step has
         run, the answer is never abandoned or retried: that would lose or
         repeat it."""
-        result = {}
-        snapshot = list(self.messages)
-        cancel = threading.Event()
-        pending = queue.Queue()   # (call index, call, step) for steps that have streamed in
-        progress = {}             # call index -> where parse_steps carries on
         ran = {}                  # call index -> {"call", "steps", "lines"} for steps handed over
         state = {"interrupted": None, "failed": None}
         self.emit("turn")
+        if answer is None:
+            answer = _Answer(self, list(self.messages))
+        answer.go_live()
+        result, pending, cancel = answer.result, answer.pending, answer.cancel
 
-        def on_delta(kind, text):
-            if not cancel.is_set():
-                self.emit(kind, text=text)
-
-        def on_tool_update(calls, finished):
-            # In the helper thread: queue every step that has fully arrived.
-            if cancel.is_set():
-                return
-            for index in sorted(calls):
-                call = calls[index]
-                if not call["id"] or call["function"]["name"] != ACTIONS_TOOL:
-                    continue
-                steps, progress[index] = parse_steps(call["function"]["arguments"], progress.get(index))
-                for step in steps:
-                    pending.put((index, call, step))
-
-        extra = {"on_tool_update": on_tool_update} if STREAM_TOOLS else {}
-
-        def worker():
-            try:
-                result["message"] = self.call_model(snapshot, on_delta=on_delta, cancel=cancel, **extra)
-            except Exception as e:
-                result["error"] = e
-
-        thread = threading.Thread(target=worker, daemon=True)
-        thread.start()
-        while thread.is_alive() or not pending.empty():
+        stale, stop_watching = threading.Event(), answer.keep   # keep: don't ask again any more
+        if (watch and self.watch_screen and self.screen_signature is not None
+                and getattr(shot, "signature", None)):
+            threading.Thread(target=self._watch, args=(shot, stale, stop_watching),
+                             daemon=True).start()
+        while True:
             if not ran and (self.stopped.is_set() or not self.inbox.empty()):
-                cancel.set()  # the stream stops in the background and is ignored
+                cancel.set()  # the rest is ignored
+                stop_watching.set()
                 return _STEERED
+            if not ran and stale.is_set() and not stop_watching.is_set():
+                cancel.set()
+                return _STALE
+            if (watch and not answer.heard.is_set()
+                    and time.monotonic() - answer.asked_at > SLOW_SECONDS):
+                cancel.set()
+                stop_watching.set()
+                return _STALE
             if cancel.is_set() and pending.empty():
                 break         # stopped after an interruption or failure: don't wait for the stream
             try:
-                index, call, step = pending.get(timeout=0.05)
+                item = pending.get(timeout=0.02)
             except queue.Empty:
                 continue
+            stop_watching.set()   # from here on the bot changes the screen itself
+            if item is None:
+                break
+            index, call, step = item
             if not ran:
                 self._set_state("acting")
             entry = ran.setdefault(index, {"call": call, "steps": [], "lines": []})
@@ -533,12 +756,14 @@ class Agent:
             for index in sorted(ran):
                 entry = ran[index]
                 call_id = entry["call"]["id"]
-                done = _call_done([entry["call"]]) if complete else None
+                done = _call_text(entry["call"], "done") if complete else None
+                plan = _call_text(entry["call"], "next") if complete else None
                 # Store only the steps that were handed over, as valid JSON, even
                 # if the stream stopped partway through this call.
+                arguments = {"steps": entry["steps"], **({"done": done} if done else {}),
+                             **({"next": plan} if plan else {})}
                 calls.append({"id": call_id, "type": "function", "function": {
-                    "name": ACTIONS_TOOL,
-                    "arguments": json.dumps({"steps": entry["steps"], "done": done})}})
+                    "name": ACTIONS_TOOL, "arguments": json.dumps(arguments)}})
                 results.append({"role": "tool", "tool_call_id": call_id,
                                 "content": "\n".join(entry["lines"])})
             message = result.get("message") or {}
@@ -548,12 +773,19 @@ class Agent:
             raise result["error"]
         return result["message"]
 
-    def _ask_model(self, new_texts, shot):
+    def _ask_model(self, new_texts, shot, watch=False, answer=None):
         failures = 0
         while not self.stopped.is_set():
             try:
-                return self._call_interruptibly(shot)
+                draft, answer = answer, None   # a draft that failed isn't used again
+                return self._call_interruptibly(shot, watch, draft)
             except OpenRouterError as e:
+                if e.status == 402 and failures < BALANCE_RETRIES:
+                    # Requests still running (or just cancelled) hold back part
+                    # of the balance for a moment: it may not really be empty.
+                    time.sleep(0.25 * 2 ** failures)
+                    failures += 1
+                    continue
                 if e.status in (401, 402):   # retrying won't help: the user has to fix it
                     self._pause_on_api_error(new_texts, f"[{e}]")
                     return None
@@ -605,7 +837,7 @@ class Agent:
         ("interrupted" / "failed"), the ones after it are skipped."""
         step = step if isinstance(step, dict) else {}
         name = str(step.get("tool", ""))
-        args = {k: v for k, v in step.items() if k != "tool"}
+        args = {k: v for k, v in step.items() if k != "tool" and v is not None}
 
         if state["interrupted"] is None:
             # While the user is typing or talking, hold still rather than
@@ -629,6 +861,7 @@ class Agent:
             if result.startswith("Error"):
                 self.notice(f"     {result}")
                 state["failed"] = name
+        self._acted_at = time.time()
         return f"{name}: {result}"
 
     def _run_one(self, name, args, shot):
@@ -644,14 +877,19 @@ class Agent:
         # terminal are the bot's, not the user's.
         sends_keys = name in ("type", "keypress", "hold", "release")
         if sends_keys:
+            if self._acting_off is not None:
+                self._acting_off.cancel()
             self.acting.set()
         try:
             self.computer.should_stop = lambda: self.interruption() is not None  # long `type` stops partway
             return self.computer.run(name, args, shot)
         finally:
             if sends_keys:
-                time.sleep(0.05)  # let the last keys arrive before we listen again
-                self.acting.clear()
+                # Let the last keys arrive before we listen again, without
+                # holding up the next step.
+                self._acting_off = threading.Timer(KEYS_LAND_SECONDS, self.acting.clear)
+                self._acting_off.daemon = True
+                self._acting_off.start()
 
     def _check_repeats(self, tool_calls):
         """If the model sends the same actions REPEAT_LIMIT turns in a row,
@@ -669,23 +907,6 @@ class Agent:
                 f" WARNING: you have sent the same action ({what}) {self._repeats} turns in a "
                 f"row and it isn't working. Do not send it again. Do something different. To "
                 f"enter text in a field, use ONE type call with its x, y, the text and submit=true.")
-
-    def _drop_old_screenshots(self):
-        """Replace all but the newest KEEP_SCREENSHOTS images with a note."""
-        seen = 0
-        for message in reversed(self.messages):
-            if message["role"] != "user" or not isinstance(message["content"], list):
-                continue
-            has_image = any(part.get("type") == "image_url" for part in message["content"])
-            if not has_image:
-                continue
-            seen += 1
-            if seen > KEEP_SCREENSHOTS:
-                message["content"] = [
-                    part if part.get("type") != "image_url"
-                    else {"type": "text", "text": "(older screenshot removed)"}
-                    for part in message["content"]
-                ]
 
     def _start_summary(self):
         """Once there are more than KEEP_FULL_STEPS + COMPACT_BATCH steps, start
@@ -759,6 +980,25 @@ class Agent:
         self._compacted_upto = 1 + len(head) + len(task)
 
 
+def _without_old_screenshots(messages):
+    """A copy of the list with all but the newest KEEP_SCREENSHOTS images
+    replaced by a note."""
+    out, seen = list(messages), 0
+    for i in range(len(out) - 1, -1, -1):
+        content = out[i]["content"]
+        if out[i]["role"] != "user" or not isinstance(content, list):
+            continue
+        if not any(part.get("type") == "image_url" for part in content):
+            continue
+        seen += 1
+        if seen > KEEP_SCREENSHOTS:
+            out[i] = {**out[i], "content": [
+                part if part.get("type") != "image_url"
+                else {"type": "text", "text": "(older screenshot removed)"}
+                for part in content]}
+    return out
+
+
 def _call_steps(call):
     """The list of steps in an `actions` call, or None if it isn't one."""
     fn = call.get("function", {})
@@ -773,14 +1013,23 @@ def _call_steps(call):
 
 def _call_done(tool_calls):
     """The last call's `done` summary, or None."""
-    if not tool_calls:
-        return None
+    return _call_text(tool_calls[-1], "done") if tool_calls else None
+
+
+def _call_text(call, field):
+    """A text field ("done" or "next") of an `actions` call, or None."""
     try:
-        args = json.loads(tool_calls[-1].get("function", {}).get("arguments") or "{}")
+        args = json.loads(call.get("function", {}).get("arguments") or "{}")
     except json.JSONDecodeError:
         return None
-    done = args.get("done") if isinstance(args, dict) else None
-    return done.strip() if isinstance(done, str) and done.strip() else None
+    text = args.get(field) if isinstance(args, dict) else None
+    return text.strip() if isinstance(text, str) and text.strip() else None
+
+
+def _ends_confirmed(tool_calls):
+    """True when the last step was a wait_for: the result was seen on screen."""
+    steps = _call_steps(tool_calls[-1]) if tool_calls else None
+    return bool(steps) and isinstance(steps[-1], dict) and steps[-1].get("tool") == "wait_for"
 
 
 _PROMISE = re.compile(r"^(i'll|i will|i'm going to|i am going to|let me|let's|now i|next,? i|going to)\b")
@@ -791,6 +1040,14 @@ def _promises_action(text):
     than reporting a result or asking something."""
     text = text.strip().lower().replace("\u2019", "'")
     return bool(text) and not text.endswith("?") and bool(_PROMISE.match(text))
+
+
+def _same_words(a, b):
+    """The same message, give or take capitals, spaces and punctuation between
+    words. Marks inside a word or before it count: 3.5 isn't 35, -5 isn't 5."""
+    a, b = (re.sub(r"[.,!?;:]+(?=\s|$)", "", " ".join(text.split())).casefold().split()
+            for text in (a, b))
+    return a == b
 
 
 def _same_screen(a, b):
@@ -894,3 +1151,5 @@ def compact(messages, max_log_lines=None):
 
 
 _STEERED = object()  # _ask_model's answer when a new user message cut it short
+_STALE = object()    # ...and when it should be asked again: the screen changed before the
+                     # answer's first step, or no answer came

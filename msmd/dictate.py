@@ -29,9 +29,15 @@ PREROLL_SECONDS = 0.3    # audio kept from just before Shift went down, so the f
 MIN_HOLD_SECONDS = 0.35  # shorter Shift presses are ignored (normal typing)
 MIN_SPEECH_SECONDS = 0.3
 SILENCE_RMS = 120        # quieter than this (int16 RMS) counts as silence and isn't sent
-FINAL_RETRIES = 3            # retries for the transcription that gets sent to the bot
-RETRY_SECONDS = 1.0          # pause before a retry (grows each time)
-PARTIAL_EVERY_SECONDS = 1.0  # while you talk, how often the audio so far is transcribed for the pop-up
+FINAL_RETRIES = 5            # retries for the transcription that gets sent to the bot
+RETRY_SECONDS = 0.25         # pause before a retry (doubles each time)
+PARTIAL_EVERY_SECONDS = 1.0  # while you talk, how often the audio so far is transcribed, for the
+                             # pop-up and so the model can start on its answer
+PAUSE_SECONDS = 0.25         # ...and also right away when you've been quiet this long: you may be done
+PARTIAL_POLL = 0.05          # how often to check for that pause
+PARTIAL_GAP = 0.4            # ...but leave at least this long between two of these requests
+
+_http = requests.Session()   # reuses one open connection: saves a secure handshake each time
 
 
 class Microphone:
@@ -105,6 +111,17 @@ def is_silent(samples):
     return rms < SILENCE_RMS
 
 
+def is_quiet(samples):
+    """True if there's no sound worth transcribing anywhere in `samples`,
+    however short it is."""
+    window = int(0.05 * SAMPLE_RATE)
+    for i in range(0, len(samples), window):
+        part = samples[i:i + window].astype("float64")
+        if (part ** 2).mean() ** 0.5 >= SILENCE_RMS:
+            return False
+    return True
+
+
 def transcribe(wav_bytes, retries=0):
     """Send WAV audio to Whisper; returns the text. A 402 or 429 (credits
     held by other requests still running, or rate limits) is retried up to
@@ -113,7 +130,7 @@ def transcribe(wav_bytes, retries=0):
     if LANGUAGE:
         data["language"] = LANGUAGE
     for attempt in range(retries + 1):
-        response = requests.post(
+        response = _http.post(
             OPENROUTER_URL + "/audio/transcriptions",
             headers=auth_headers(),
             files={"file": ("speech.wav", wav_bytes, "audio/wav")},
@@ -121,16 +138,19 @@ def transcribe(wav_bytes, retries=0):
             timeout=60,
         )
         if response.status_code in (402, 429) and attempt < retries:
-            time.sleep(RETRY_SECONDS * (attempt + 1))
+            time.sleep(RETRY_SECONDS * 2 ** attempt)
             continue
         if response.status_code >= 400:
-            raise RuntimeError(explain_http_error(response.status_code, response.text[:300]))
+            error = RuntimeError(explain_http_error(response.status_code, response.text[:300]))
+            error.status = response.status_code
+            raise error
         return (response.json().get("text") or "").strip()
 
 
-def dictate(stop, cancel=None, mic=None, on_transcribing=None):
+def dictate(stop, cancel=None, mic=None, on_transcribing=None, already_heard=None):
     """Record until `stop` (a threading.Event) is set, then transcribe with
-    Whisper and return the text. Returns "" if `cancel` was set, nothing was
+    Whisper and return the text. already_heard(samples) may return the text
+    if it has been transcribed before, or None. Returns "" if `cancel` was set, nothing was
     said, or Whisper only heard punctuation."""
     own_mic = mic is None
     if own_mic:
@@ -147,7 +167,9 @@ def dictate(stop, cancel=None, mic=None, on_transcribing=None):
         return ""
     if on_transcribing:
         on_transcribing()
-    text = transcribe(to_wav(samples), retries=FINAL_RETRIES)
+    text = already_heard(samples) if already_heard else None
+    if text is None:
+        text = transcribe(to_wav(samples), retries=FINAL_RETRIES)
     return clean(text)
 
 
@@ -164,7 +186,9 @@ class ShiftDictation:
     Callbacks (all optional):
       on_press()        Shift went down: a recording might be starting
       on_listening()    held long enough: it's really a dictation
-      on_partial(text)  while Shift is held: what's been said so far (about once a second)
+      on_partial(text)  while Shift is held: what's been said so far (about once a second,
+                        and when you pause)
+      on_draft(text)    the same, when it's a good moment to start on the answer
       on_transcribing() Shift released, the audio is being turned into text
       on_text(text)     what was said (only called with non-empty text)
       on_error(error)
@@ -172,13 +196,18 @@ class ShiftDictation:
     """
 
     def __init__(self, on_text, on_press=None, on_listening=None, on_transcribing=None,
-                 on_error=None, on_done=None, on_partial=None):
+                 on_error=None, on_done=None, on_partial=None, on_draft=None):
         nothing = lambda *a: None
         self.on_text = on_text
         self.on_press = on_press or nothing
         self.on_listening = on_listening or nothing
         self.on_transcribing = on_transcribing or nothing
         self.on_partial = on_partial
+        self.on_draft = on_draft or nothing
+        # Set once OpenRouter refused a transcription because another request
+        # was running (it does that when the balance is low): from then on
+        # only draft when the user pauses, so drafts don't hold up the voice.
+        self._low_balance = False
         self.on_error = on_error or nothing
         self.on_done = on_done or nothing
 
@@ -198,9 +227,10 @@ class ShiftDictation:
             self._stop, self._cancel = threading.Event(), threading.Event()
             stop, cancel = self._stop, self._cancel
         self.on_press()
-        threading.Thread(target=self._record, args=(stop, cancel), daemon=True).start()
+        heard = {}
+        threading.Thread(target=self._record, args=(stop, cancel, heard), daemon=True).start()
         if self.on_partial:
-            threading.Thread(target=self._partials, args=(stop, cancel), daemon=True).start()
+            threading.Thread(target=self._partials, args=(stop, cancel, heard), daemon=True).start()
         threading.Timer(MIN_HOLD_SECONDS, self._announce, args=(cancel,)).start()
 
     def shift_up(self):
@@ -224,26 +254,60 @@ class ShiftDictation:
         if still_going:
             self.on_listening()
 
-    def _partials(self, stop, cancel):
+    def _already_heard(self, samples, heard):
+        """The text of a live transcription, if everything recorded after it
+        was silence: then there's nothing new to transcribe."""
+        if not heard or not is_quiet(samples[heard["length"]:]):
+            return None
+        heard["over"].wait(60)     # it may still be on its way
+        return heard.get("text")   # None if it failed
+
+    def _partials(self, stop, cancel, heard):
         """While Shift is held, transcribe the audio so far now and then, so the
         pop-up can show the words as they come. One request at a time; errors
-        are left to the final transcription to report."""
-        while not stop.wait(PARTIAL_EVERY_SECONDS):
+        are left to the final transcription to report. `heard` always
+        describes the newest one: {"length", "over", "text" once it's there}."""
+        last = time.time()
+        held_back = ""   # text that wasn't drafted, because the user was still talking
+        while not stop.wait(PARTIAL_POLL):
             if cancel.is_set():
                 return
             samples = self.mic.peek()
-            if is_silent(samples):
+            new = samples[heard.get("length", 0):]
+            pause = int(PAUSE_SECONDS * SAMPLE_RATE)
+            paused = len(new) > pause and is_quiet(new[-pause:])
+            if held_back and len(new) > pause and is_quiet(new):
+                self.on_draft(held_back)   # that was everything, and now it's quiet
+                held_back = ""
+            if time.time() - last < (PARTIAL_GAP if paused else PARTIAL_EVERY_SECONDS):
                 continue
+            if is_silent(samples) or is_quiet(new):
+                continue   # nothing said yet, or nothing new since last time
+            last = time.time()
+            over = threading.Event()
+            heard.pop("text", None)
+            heard.update(length=len(samples), over=over)
             try:
-                text = clean(transcribe(to_wav(samples)))
-            except Exception:
+                text = heard["text"] = clean(transcribe(to_wav(samples)))
+            except Exception as e:
+                heard["length"] = 0   # nothing was heard: the next try starts over
+                if getattr(e, "status", None) == 402:
+                    self._low_balance = True
                 continue
+            finally:
+                over.set()
             if text and not stop.is_set() and not cancel.is_set():
                 self.on_partial(text)
+                held_back = ""
+                if paused or not self._low_balance:
+                    self.on_draft(text)
+                else:
+                    held_back = text
 
-    def _record(self, stop, cancel):
+    def _record(self, stop, cancel, heard):
         try:
-            text = dictate(stop, cancel, self.mic, on_transcribing=self.on_transcribing)
+            text = dictate(stop, cancel, self.mic, on_transcribing=self.on_transcribing,
+                           already_heard=lambda samples: self._already_heard(samples, heard))
             if text and not cancel.is_set():
                 self.on_text(text)
         except Exception as e:

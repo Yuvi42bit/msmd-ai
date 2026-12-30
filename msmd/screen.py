@@ -5,6 +5,7 @@ import io
 from dataclasses import dataclass
 
 import mss
+import numpy as np
 from PIL import Image, ImageDraw
 
 # The screenshot is scaled down to at most this width (height keeps the
@@ -70,6 +71,7 @@ class Screenshot:
     screen_width: int   # real size of the monitor, in pixels
     screen_height: int
     cursor: tuple = None  # mouse position in screenshot pixels, or None if hidden/off screen
+    signature: bytes = None  # screen_signature() of this very moment
 
     def to_screen(self, x, y):
         """Screenshot pixel -> real screen pixel."""
@@ -86,6 +88,25 @@ class Screenshot:
         return x, y
 
 
+def _to_image(shot):
+    """An mss screenshot as a Pillow image, without mss's slow detour through .rgb."""
+    return Image.frombuffer("RGB", shot.size, shot.bgra, "raw", "BGRX", 0, 1)
+
+
+def _signature(shot):
+    """See screen_signature()."""
+    width, height = shot.size
+    pixels = np.frombuffer(shot.bgra, np.uint8).reshape(height, width, 4)
+    # Every 4th pixel's green, averaged over a 64x36 grid of blocks.
+    green = pixels[::4, ::4, 1].astype(np.float32)
+    rows, cols = green.shape[0] // SIGNATURE_SIZE[1], green.shape[1] // SIGNATURE_SIZE[0]
+    if not rows or not cols:   # a tiny screen: use the pixels as they are
+        return green.astype(np.uint8).tobytes()
+    green = green[:rows * SIGNATURE_SIZE[1], :cols * SIGNATURE_SIZE[0]]
+    blocks = green.reshape(SIGNATURE_SIZE[1], rows, SIGNATURE_SIZE[0], cols).mean(axis=(1, 3))
+    return blocks.astype(np.uint8).tobytes()
+
+
 def capture():
     """Screenshot the whole main monitor and shrink it to MAX_WIDTH, with the
     mouse cursor drawn in."""
@@ -93,7 +114,7 @@ def capture():
         monitor = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
         shot = sct.grab(monitor)
         mouse = cursor_position()
-    image = Image.frombytes("RGB", shot.size, shot.rgb)
+    image = _to_image(shot)
 
     width, height = image.size
     if width > MAX_WIDTH:
@@ -116,6 +137,7 @@ def capture():
         jpeg=buf.getvalue(), width=width, height=height,
         left=monitor["left"], top=monitor["top"],
         screen_width=shot.size[0], screen_height=shot.size[1], cursor=cursor,
+        signature=_signature(shot),
     )
 
 
@@ -127,6 +149,4 @@ def screen_signature():
     every few milliseconds. Two that match mean the screen has settled."""
     with mss.mss() as sct:
         monitor = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
-        shot = sct.grab(monitor)
-    image = Image.frombytes("RGB", shot.size, shot.rgb).convert("L")
-    return image.resize(SIGNATURE_SIZE, Image.BILINEAR).tobytes()
+        return _signature(sct.grab(monitor))

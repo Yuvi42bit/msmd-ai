@@ -2,6 +2,9 @@
 
 ### Monkey See Monkey Do!
 
+> **About this branch (`speedy-monkey`):** on this branch, Claude was given creative freedom to
+> speed up MSMD as much as possible.
+
 Hello! This is MSMD, a computer-use tool powered by GPT-6.1 Terra, which I co-developed with
 Claude.
 
