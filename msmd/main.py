@@ -269,6 +269,7 @@ def main(args=None):
     terminal = ctypes.windll.user32.GetForegroundWindow()  # the window you started MSMD from
 
     agent = Agent(Computer(), capture, screen_signature=screen_signature, warm_up=warm_connection)
+    agent.terminal = terminal
     console = Console(agent)
     threading.Thread(target=agent.run, daemon=True).start()
 

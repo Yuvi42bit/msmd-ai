@@ -20,11 +20,14 @@ import json
 import queue
 import threading
 import time
+import uuid
 
 import requests
 
 from .apikey import OpenRouterError
 from .config import CHAT_MODEL, CHAT_PROVIDER, OPENROUTER_URL, SUMMARY_MODEL, auth_headers
+from . import instant
+from .instant import front_window
 from .prompt import SYSTEM_PROMPT
 from .tools import ACTIONS_TOOL, MAX_WAIT_MS, TOOLS
 
@@ -77,6 +80,7 @@ VERIFY_DONE = True            # when the model sets done, look at one more scree
 MAX_STEPS_PER_MESSAGE = 60    # pause and check in after this many model turns without a user message
 MAX_API_FAILURES = 3
 BALANCE_RETRIES = 4           # try again this often when OpenRouter says the balance is empty
+INSTANT_COMMANDS = True       # do things like "scroll down" without asking the model (instant.py)
 DRAFT_WHILE_TALKING = True    # start on the answer while you're still talking; nothing is done
                               # until you let go of Shift, and only if the words didn't change
 DRAFT_MAX_SECONDS = 30        # a draft older than this isn't used
@@ -315,6 +319,7 @@ class Agent:
         # Whether to look for changes while the model answers. main.py turns it
         # off when the pop-up shows in screenshots: that changes all the time.
         self.watch_screen = WATCH_SCREEN
+        self.terminal = None   # handle of the window MSMD runs in (set by main.py)
         self.warm_up = warm_up or (lambda **k: None)   # see warm_connection()
         self.call_model = call_model
         self.summarize = summarize
@@ -456,6 +461,7 @@ class Agent:
 
     def step(self):
         new_texts = self._drain_inbox()
+        was_busy = self.busy
         if new_texts:
             self.busy = True
             self.steps_since_user = 0
@@ -465,6 +471,8 @@ class Agent:
         # never says idle while a step is starting.
         self._set_state("thinking")
         self._prepare_history()
+        if len(new_texts) == 1 and not was_busy and self._run_instantly(new_texts[0]):
+            return
 
         notes = self._released_note + self._repeat_note + self._check_note
         self._released_note = self._repeat_note = self._check_note = ""
@@ -488,6 +496,42 @@ class Agent:
             self.messages.pop()
         self._handle_answer(message, new_texts, shot)
 
+    # --- instant commands ---
+    def _instant(self, text):
+        """(steps, reply, screenshot) if `text` is an instant command, or None."""
+        handle, title = front_window()
+        if not handle or handle == self.terminal:
+            title = None
+        if not INSTANT_COMMANDS or not instant.match(text, title, (0, 0)):
+            return None   # don't take a screenshot for nothing
+        shot = self.capture()
+        found = instant.match(text, title, shot.cursor)
+        return found and (*found, shot)
+
+    def _run_instantly(self, text):
+        """Do what `text` says without asking the model, if it's that simple.
+        Returns False if the model should handle it."""
+        found = self._instant(text)
+        if not found:
+            return False
+        self.drop_draft()
+        steps, reply, shot = found
+        self.emit("turn")
+        self._set_state("acting")
+        call = {"id": f"call_{uuid.uuid4().hex[:12]}", "type": "function", "function": {
+            "name": ACTIONS_TOOL, "arguments": json.dumps({"steps": steps, "done": reply})}}
+        self.messages.append({"role": "user", "content": "User: " + text})
+        self.messages.append({"role": "assistant", "content": None, "tool_calls": [call]})
+        state = self._run_tool_calls([call], shot)
+        if state["failed"] or state["interrupted"]:
+            self._wait_for_screen(self._acted_at)
+            return True   # still busy: the model takes over from here
+        self.messages.append({"role": "assistant", "content": reply})
+        self.emit("done", text=reply, tools=0)
+        self.busy = False
+        self._set_state("idle")
+        return True
+
     # --- drafts: working on the answer while the user is still talking ---
     def draft(self, text):
         """The user is dictating and has said `text` so far: start on the
@@ -501,6 +545,8 @@ class Agent:
             return   # mid-task, the answer would depend on steps that aren't finished
         if self._draft and _same_words(self._draft["text"], text):
             return
+        if self._instant(text):
+            return   # it won't need the model
         notes = self._released_note + self._repeat_note + self._check_note
         try:
             shot = self.capture()
