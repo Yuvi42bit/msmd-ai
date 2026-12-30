@@ -46,6 +46,8 @@ USAGE = f"""MSMD {__version__} - Monkey See Monkey Do, an AI that uses your Wind
   msmd model      choose which AI model MSMD uses
   msmd update     update MSMD to the newest version
   msmd version    show the version
+  msmd set version 1.4.1
+                  change to that version, older or newer
   msmd --help     show this help"""
 
 
@@ -407,6 +409,12 @@ def run_command(args):
     if command in ("version", "--version", "-v"):
         print(f"MSMD {__version__}")
         return 0
+    if command == "set":
+        from .versions import USAGE as SET_USAGE, set_version
+        if [a.lower() for a in args[1:2]] == ["version"]:
+            return set_version(args[2:])
+        print(SET_USAGE)
+        return 2
     if command in ("--help", "-h", "help", "/?"):
         print(USAGE)
         return 0
