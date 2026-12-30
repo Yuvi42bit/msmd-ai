@@ -480,11 +480,20 @@ def main(args=None):
     if not sys.stdout.isatty():
         sys.exit("MSMD needs a terminal window, such as Windows Terminal or PowerShell.")
     ensure_api_key()  # asks for a key (and saves it) if there's no working one; checks the balance
-    background.announce(background.CHAT)
-    background.stop()  # this window takes over
+    problem = None
+    try:
+        background.announce(background.CHAT)
+        background.stop()  # this window takes over
+    except Exception as e:
+        problem = e
 
     console, clean_up = start_agent(Console, foreground_window())   # the window you started MSMD from
-    background.keep_running_when_closed(clean_up)
+    try:
+        background.keep_running_when_closed(clean_up)
+    except Exception as e:
+        problem = e
+    if problem:
+        console.log(f"MSMD will stop when you close this window: {problem}")
     try:
         console.run()
     except KeyboardInterrupt:

@@ -87,7 +87,10 @@ def update():
         return 1
 
     print("Updating MSMD...", flush=True)
-    in_background = background.stop()   # it would keep files in use, and run the old version
+    try:
+        in_background = background.stop()   # it would keep files in use, and run the old version
+    except Exception:
+        in_background = False
     try:
         return _update(kind, command)
     finally:

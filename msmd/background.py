@@ -9,6 +9,7 @@ as soon as every program that has it open has ended.
 """
 
 import ctypes
+import functools
 import os
 import subprocess
 import sys
@@ -26,6 +27,7 @@ _NO_WINDOW, _NEW_GROUP, _OUTSIDE_JOB = 0x08000000, 0x200, 0x01000000
 _keep = []    # things Windows still uses, so Python mustn't free them
 
 
+@functools.cache
 def _kernel32():
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     handle = ctypes.c_void_p    # by default ctypes would cut handles to 32 bits
